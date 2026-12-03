@@ -10,7 +10,14 @@ use windows::{
         Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
-            Gdi::{ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+            Gdi::{
+                ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+                MonitorFromWindow,
+            },
+        },
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
         },
         System::Threading::{
             GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32,
@@ -18,30 +25,26 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             EnumWindows, FindWindowExW, GWL_EXSTYLE, GetClassNameW, GetClientRect,
-            GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-            WS_EX_TOOLWINDOW,
+            GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
         },
     },
     core::{BOOL, PCWSTR, PWSTR, Result},
 };
 
 /// Windows' own helper windows, which can't be captured usefully. From OBS.
-const INTERNAL: [&str; 15] = [
+const INTERNAL: [&str; 11] = [
     "startmenuexperiencehost.exe",
     "applicationframehost.exe",
     "peopleexperiencehost.exe",
     "shellexperiencehost.exe",
-    "microsoft.notes.exe",
-    "systemsettings.exe",
     "textinputhost.exe",
     "searchapp.exe",
-    "video.ui.exe",
     "searchui.exe",
     "lockapp.exe",
     "cortana.exe",
     "gamebar.exe",
     "tabtip.exe",
-    "time.exe",
 ];
 
 /// A window as it looks from the outside. Copies of the handle go stale when the window closes;
@@ -150,7 +153,8 @@ fn describe(handle: HWND) -> Option<Window> {
     // out-pointers that outlive the call.
     unsafe {
         let style = GetWindowLongPtrW(handle, GWL_EXSTYLE) as u32;
-        if !IsWindowVisible(handle).as_bool() || style & WS_EX_TOOLWINDOW.0 != 0 {
+        let tool = style & WS_EX_TOOLWINDOW.0 != 0 && style & WS_EX_APPWINDOW.0 == 0;
+        if !IsWindowVisible(handle).as_bool() || tool {
             return None;
         }
         let mut cloaked = 0_u32;
@@ -171,9 +175,6 @@ fn describe(handle: HWND) -> Option<Window> {
         let title = String::from_utf16_lossy(&text[..length]);
         let length = GetClassNameW(handle, &mut text) as usize;
         let class = String::from_utf16_lossy(&text[..length]);
-        if title.is_empty() {
-            return None;
-        }
         let mut process = 0;
         GetWindowThreadProcessId(handle, Some(&mut process));
         // Store apps live in a child window that belongs to the real program.
@@ -193,7 +194,9 @@ fn describe(handle: HWND) -> Option<Window> {
         if process == GetCurrentProcessId() {
             return None;
         }
-        let exe = exe_name(process).unwrap_or_else(|| "unknown".into());
+        let exe = exe_name(process)
+            .or_else(|| listed_name(process))
+            .unwrap_or_else(|| "unknown".into());
         let lower = exe.to_ascii_lowercase();
         if INTERNAL.contains(&lower.as_str())
             || lower.starts_with("windowsinternal")
@@ -201,6 +204,14 @@ fn describe(handle: HWND) -> Option<Window> {
         {
             return None;
         }
+        // Some games have no title. Small windows without one are helpers.
+        let title = if !title.is_empty() {
+            title
+        } else if !minimised && client.right >= 320 && client.bottom >= 200 {
+            exe.trim_end_matches(".exe").into()
+        } else {
+            return None;
+        };
         Some(Window {
             exe,
             class,
@@ -230,6 +241,51 @@ fn exe_name(process: u32) -> Option<String> {
     }
     let path = String::from_utf16_lossy(buffer.get(..length as usize)?);
     Some(Path::new(&path).file_name()?.to_string_lossy().into_owned())
+}
+
+/// The name of a program that can't be opened, such as a protected game.
+fn listed_name(process: u32) -> Option<String> {
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the entry is sized and outlives the calls; the snapshot is closed once.
+    unsafe {
+        let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut more = Process32FirstW(list, &mut entry).is_ok();
+        while more && entry.th32ProcessID != process {
+            more = Process32NextW(list, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(list);
+        let name = entry.szExeFile.split(|c| *c == 0).next()?;
+        more.then(|| String::from_utf16_lossy(name))
+    }
+}
+
+/// The process of the program that covers a whole monitor and is in front, if there is one.
+pub fn fullscreen() -> Option<u32> {
+    // SAFETY: every pointer is live and sized; Windows rejects stale handles.
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut r = RECT::default();
+        GetWindowRect(front, &mut r).ok()?;
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).ok().ok()?;
+        let m = info.rcMonitor;
+        let covers =
+            r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
+        let mut class = [0; 64];
+        let length = GetClassNameW(front, &mut class) as usize;
+        let class = String::from_utf16_lossy(&class[..length]);
+        let desktop = ["Progman", "WorkerW", "Shell_TrayWnd"].contains(&&*class);
+        let mut process = 0;
+        GetWindowThreadProcessId(front, Some(&mut process));
+        (covers && !desktop && process != 0).then_some(process)
+    }
 }
 
 /// The part of a captured window texture that is content rather than title bar and borders.

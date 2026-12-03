@@ -112,6 +112,12 @@ PC: Ryzen 5 5600X, RTX 4070 (driver 32.0.16.2114), Windows 11 build 26200, one 2
 - A user report: the mouse cursor was not visible on screen in fullscreen Minecraft while the soak ran, and
   was fine later with no capture running. The open 26.3 instance used exclusive fullscreen. Suspect: monitor
   capture. Not confirmed, because it has not been compared with and without `replay`.
+  Reported again on 3 December with only the window open, whose live preview captured the monitor with the cursor.
+  Since 0.2.0 there is no preview, and while a program covers a monitor, WGC no longer captures the cursor; Glaze
+  draws it into the frame (`crates/capture/src/cursor.rs`). Checked: fullscreen Minecraft is detected, and the drawn
+  cursor is in the frame (144 pixels). Not checked: whether the cursor now stays visible on the owner's screen.
+  In a fullscreen program whose picture stands still, the recorded cursor only moves when the picture changes.
+- A key that another program registered as a hotkey reaches nobody else, not even as raw input (tested with F24).
 
 ## Milestone 3, 2 December 2026, RTX 4070 PC, OBS closed
 

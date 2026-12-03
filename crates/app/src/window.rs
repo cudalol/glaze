@@ -5,12 +5,10 @@ use crate::{
     hotkeys,
     jobs::{Kind, Queue, free_name},
     outputs::Command,
-    preview::{self, Preview},
-    screens::{Page, Ui, Wish, backdrop, palette},
-    sources, system, toast,
+    screens::{Page, SEARCH, Ui, Wish, backdrop, palette, top},
+    system, toast,
 };
 use anyhow::{Context, Result};
-use glaze_capture::Source;
 use glaze_settings::{AfterClip, Settings, Theme};
 use glaze_ui::{
     glass::Glass,
@@ -26,10 +24,7 @@ use windows::{
         Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
-            Gdi::{
-                GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-                MonitorFromWindow, ScreenToClient, ValidateRect,
-            },
+            Gdi::{ScreenToClient, ValidateRect},
         },
         System::{LibraryLoader::GetModuleHandleW, Threading::*},
         UI::{
@@ -62,9 +57,8 @@ struct State {
     /// When changed settings are written; waits for sliders to come to rest.
     save_at: Option<Instant>,
     picture: Option<Theme>,
-    /// The monitor the live preview shows, and whether this window is kept out of captures for it.
-    watching: Option<HMONITOR>,
-    hidden: bool,
+    /// The hotkeys are off while the window reads a new one.
+    paused: bool,
     tracking: Option<(u32, Instant)>,
     visible: bool,
     /// The last input; the window draws at full speed for a moment after it.
@@ -151,8 +145,7 @@ pub fn run(settings: Settings, path: PathBuf, hidden: bool) -> Result<()> {
             saved: settings,
             save_at: None,
             picture: None,
-            watching: None,
-            hidden: false,
+            paused: false,
             tracking: None,
             visible: !hidden,
             touched: Instant::now(),
@@ -179,7 +172,6 @@ pub fn run(settings: Settings, path: PathBuf, hidden: bool) -> Result<()> {
             tracing::error!("settings not saved: {e}");
         }
         state.ui.stop_meters();
-        state.ui.preview = None;
         drop(state);
     }
     Ok(())
@@ -276,10 +268,10 @@ impl State {
         self.follow_game();
         self.after_saving();
         if !self.visible || minimised {
-            // Nothing is drawn and nothing captured while nobody looks.
-            self.ui.preview = None;
-            self.hide(false);
+            // Nothing is drawn while nobody looks.
             self.ui.stop_meters();
+            self.ui.memory.stop_listening();
+            self.pause_hotkeys(false);
             self.save();
             self.pace(500);
             return Ok(());
@@ -304,7 +296,7 @@ impl State {
             ui.draw(&mut kit, w, h);
         })?;
         self.ui.memory = memory;
-        if self.ui.page != Page::Capture {
+        if self.ui.page != Page::Recorder {
             self.ui.stop_meters();
         }
         self.glass.show()?;
@@ -313,8 +305,8 @@ impl State {
         let busy = self.touched.elapsed() < Duration::from_secs(1) || self.ui.memory.busy();
         self.pace(if busy {
             10
-        } else if self.ui.page == Page::Capture {
-            1000 / self.saved.app.preview_fps.max(10)
+        } else if self.ui.page == Page::Recorder {
+            50
         } else {
             250
         });
@@ -329,54 +321,13 @@ impl State {
         }
     }
 
-    /// Keeps the window out of every capture, or lets it back in.
-    fn hide(&mut self, on: bool) {
-        if self.hidden != on {
-            let how = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
-            // SAFETY: the window belongs to this thread.
-            let done = unsafe { SetWindowDisplayAffinity(self.window, how) };
-            self.hidden = on && done.is_ok();
-        }
-    }
-
-    /// The live picture on the Capture screen, the theme's colours everywhere else.
+    /// The theme's colours behind the glass.
     fn backdrop(&mut self) -> Result<()> {
-        let app = self.ui.settings.app.clone();
-        // SAFETY: the window belongs to this thread.
-        let here = unsafe { MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST) };
-        let mirror = |state: &Self| state.watching == Some(here) && !state.hidden;
-        if self.ui.page != Page::Capture || !app.live_preview {
-            self.ui.preview = None;
-            self.watching = None;
-        } else if self.watching.is_some() && self.hidden != app.hide_in_preview {
-            // The setting changed, or the window was minimised.
-            self.hide(app.hide_in_preview);
-        } else if !mirror(self)
-            && self.ui.preview.as_ref().is_none_or(Preview::ended)
-            && let Ok(source) = sources::resolve(&self.ui.settings.source)
-        {
-            self.watching = match &source {
-                Source::Monitor(m) => Some(m.handle()),
-                Source::Window(_) => None,
-            };
-            self.hide(self.watching.is_some() && app.hide_in_preview);
-            self.ui.preview = Some(Preview::start(source, app.preview_fps));
-        }
-        if self.watching.is_none() {
-            self.hide(false);
-        }
-        // Better no preview than one that films itself over and over.
-        if mirror(self) {
-            self.ui.preview = None;
-        }
-        if let Some(pixels) = self.ui.preview.as_ref().and_then(Preview::take) {
-            self.glass
-                .set_picture(preview::WIDTH, preview::HEIGHT, &pixels)?;
-            self.picture = None;
-        } else if self.ui.preview.is_none() && self.picture != Some(app.theme) {
-            let (w, h, pixels) = backdrop(app.theme);
+        let theme = self.ui.settings.app.theme;
+        if self.picture != Some(theme) {
+            let (w, h, pixels) = backdrop(theme);
             self.glass.set_picture(w, h, &pixels)?;
-            self.picture = Some(app.theme);
+            self.picture = Some(theme);
         }
         Ok(())
     }
@@ -397,11 +348,7 @@ impl State {
                     || new.audio != old.audio
                     || clip != old.clip
                     || new.sounds != old.sounds;
-                if new.source != old.source || new.app.preview_fps != old.app.preview_fps {
-                    self.ui.preview = None;
-                    self.watching = None;
-                }
-                if new.hotkeys != old.hotkeys {
+                if new.hotkeys != old.hotkeys && !self.paused {
                     match self.engine.hotkeys.rebind(&new.hotkeys) {
                         Ok(()) => self
                             .ui
@@ -446,6 +393,7 @@ impl State {
                 self.saved = new;
             }
         }
+        self.pause_hotkeys(self.ui.memory.listening());
         for wish in std::mem::take(&mut self.ui.wishes) {
             match wish {
                 Wish::Send(command) => self.engine.send(command),
@@ -463,6 +411,25 @@ impl State {
                 Wish::PickFolder => post(self.window, WM_APP + 3),
                 Wish::ImportBlur => post(self.window, WM_APP + 4),
             }
+        }
+    }
+
+    /// Frees the hotkeys while a new one is read, because Windows swallows them otherwise.
+    fn pause_hotkeys(&mut self, pause: bool) {
+        if pause == self.paused {
+            return;
+        }
+        self.paused = pause;
+        if pause {
+            self.engine.hotkeys.pause();
+            return;
+        }
+        match self.engine.hotkeys.rebind(&self.saved.hotkeys) {
+            Ok(()) => self
+                .ui
+                .hotkey_problems
+                .clone_from(&self.engine.hotkeys.problems),
+            Err(e) => engine::say(format!("{e:#}"), true),
         }
     }
 
@@ -554,27 +521,9 @@ impl State {
                 self.tracking = Some((id, Instant::now()));
                 return;
             }
-            let front = GetForegroundWindow();
-            let (mut r, mut process) = (RECT::default(), 0);
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let mut class = [0; 64];
-            let length = GetClassNameW(front, &mut class) as usize;
-            let class = String::from_utf16_lossy(&class[..length]);
-            let full = GetWindowRect(front, &mut r).is_ok()
-                && GetMonitorInfoW(
-                    MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST),
-                    &mut info,
-                )
-                .as_bool()
-                && r == info.rcMonitor
-                && front != self.window
-                && !["Progman", "WorkerW", "Shell_TrayWnd"].contains(&&*class);
-            if full {
-                GetWindowThreadProcessId(front, Some(&mut process));
-            }
+            let own = std::process::id();
+            let process = glaze_capture::fullscreen().filter(|p| *p != own);
+            let process = process.unwrap_or(0);
             self.tracking = Some((process, Instant::now()));
         }
     }
@@ -649,9 +598,11 @@ extern "system" fn procedure(window: HWND, message: u32, wide: WPARAM, long: LPA
                 (_, _, _, true) => HTBOTTOM,
                 _ => {
                     let (x, y) = (p.x as f32 / scale, p.y as f32 / scale);
-                    let wide = w as f32 / scale;
-                    let nav = (x - wide / 2.0).abs() < 252.0;
-                    if y < 72.0 && !nav && x < wide - 146.0 {
+                    let bar = top(w as f32 / scale);
+                    let mut clips = false;
+                    note(|s| clips = s.ui.page == Page::Clips);
+                    let search = clips && (SEARCH.0..SEARCH.1).contains(&(x - bar.x));
+                    if y < 72.0 && !search && x < bar.x + bar.w - 126.0 {
                         HTCAPTION
                     } else {
                         HTCLIENT
@@ -666,7 +617,7 @@ extern "system" fn procedure(window: HWND, message: u32, wide: WPARAM, long: LPA
                 let scale = GetDpiForWindow(window).max(96) as f32 / 96.0;
                 let info = &mut *(long.0 as *mut MINMAXINFO);
                 info.ptMinTrackSize = POINT {
-                    x: (1100.0 * scale) as i32,
+                    x: (1160.0 * scale) as i32,
                     y: (720.0 * scale) as i32,
                 };
             }
@@ -692,7 +643,10 @@ extern "system" fn procedure(window: HWND, message: u32, wide: WPARAM, long: LPA
             }
         }
         WM_MOUSEWHEEL => note(|s| s.input.wheel += f32::from((wide.0 >> 16) as i16) / 120.0),
-        WM_KEYDOWN | WM_SYSKEYDOWN => {
+        // Print Screen only reports that it was let go.
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+            if !matches!(message, WM_KEYUP | WM_SYSKEYUP) || wide.0 == 0x2C =>
+        {
             // SAFETY: no preconditions.
             let held = |k: u16| unsafe { GetKeyState(i32::from(k)) } < 0;
             let (shift, ctrl, alt, win) = (
@@ -702,11 +656,19 @@ extern "system" fn procedure(window: HWND, message: u32, wide: WPARAM, long: LPA
                 held(VK_LWIN.0),
             );
             note(|s| {
-                s.input.keys.push(wide.0 as u16);
+                let key = match message {
+                    WM_MBUTTONDOWN => 4,
+                    WM_XBUTTONDOWN => 4 + (wide.0 >> 16 & 3) as u32,
+                    _ if s.ui.memory.listening() => {
+                        hotkeys::number_pad(wide.0 as u32, long.0 & 1 << 24 != 0)
+                    }
+                    _ => wide.0 as u32,
+                };
+                s.input.keys.push(key as u16);
                 (s.input.shift, s.input.ctrl, s.input.alt, s.input.win) = (shift, ctrl, alt, win);
             });
             // Alt+F4 stays what it is.
-            if message == WM_KEYDOWN || wide.0 != 0x73 {
+            if message != WM_SYSKEYDOWN || wide.0 != 0x73 {
                 return LRESULT(0);
             }
         }
@@ -791,15 +753,13 @@ pub fn picture(page: &str, theme: &str, section: usize, to: &std::path::Path) ->
     glass.set_picture(w, h, &pixels)?;
     let mut ui = Ui::new(settings, Queue::start());
     ui.section = section;
-    // A raw BGRA picture that stands in for the live preview.
-    if let Some(file) = std::env::var_os("GLAZE_PICTURE_BACK") {
-        glass.set_picture(preview::WIDTH, preview::HEIGHT, &std::fs::read(file)?)?;
-        ui.preview = Some(preview::Preview::still());
-    }
-    for (p, name) in crate::screens::PAGES {
+    for (p, name, _) in crate::screens::PAGES {
         if name.eq_ignore_ascii_case(page) {
             ui.page = p;
         }
+    }
+    if std::env::var_os("GLAZE_PICTURE_CHOSEN").is_some() {
+        ui.choose_newest();
     }
     // The second frame knows how long scrolling areas are.
     for _ in 0..2 {
@@ -815,6 +775,5 @@ pub fn picture(page: &str, theme: &str, section: usize, to: &std::path::Path) ->
         ui.memory = memory;
     }
     std::fs::write(to, glass.read()?)?;
-    let _ = hotkeys::listen;
     Ok(())
 }

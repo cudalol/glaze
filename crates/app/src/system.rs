@@ -21,6 +21,7 @@ use windows::{
                 CoTaskMemFree,
             },
             Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
+            SystemInformation::GetLocalTime,
         },
         UI::{
             Shell::{
@@ -193,6 +194,8 @@ pub struct File {
 }
 
 pub fn videos(folder: &Path) -> Vec<File> {
+    // The shell finds no thumbnails for paths with forward slashes.
+    let folder = folder.to_string_lossy().replace('/', "\\");
     let mut list: Vec<File> = fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -214,21 +217,65 @@ pub fn videos(folder: &Path) -> Vec<File> {
     list
 }
 
+/// Where the date starts in a name Glaze gave: `game_2026-12-03_18-20-05`.
+fn stamp(stem: &str) -> Option<usize> {
+    let shape = b"_0000-00-00_00-00-00";
+    stem.as_bytes().windows(shape.len()).position(|part| {
+        let fits = |(b, s): (&u8, &u8)| {
+            if *s == b'0' {
+                b.is_ascii_digit()
+            } else {
+                b == s
+            }
+        };
+        part.iter().zip(shape).all(fits)
+    })
+}
+
+fn stem(name: &str) -> &str {
+    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+}
+
 /// True for names Glaze gives, which end in a date and time. Others are never deleted.
 fn ours(name: &str) -> bool {
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let shape = b"_0000-00-00_00-00-00";
-    let bytes = stem.as_bytes();
-    (0..=bytes.len().saturating_sub(shape.len())).any(|i| {
-        bytes.len() >= shape.len()
-            && bytes[i..i + shape.len()].iter().zip(shape).all(|(b, s)| {
-                if *s == b'0' {
-                    b.is_ascii_digit()
-                } else {
-                    b == s
-                }
-            })
-    })
+    stamp(stem(name)).is_some()
+}
+
+/// The game in a file name and what follows its date. Other names stay whole.
+pub fn game(name: &str) -> (String, &str) {
+    let stem = stem(name);
+    let (game, rest) = stamp(stem).map_or((stem, ""), |at| (&stem[..at], &stem[at + 20..]));
+    if game.eq_ignore_ascii_case("javaw") {
+        return ("Minecraft".into(), rest);
+    }
+    let mut letters = game.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    (first.chain(letters).collect(), rest)
+}
+
+/// The heading a video belongs under.
+pub fn day(time: SystemTime) -> &'static str {
+    // SAFETY: no preconditions.
+    let t = unsafe { GetLocalTime() };
+    let today = u64::from(t.wHour) * 3600 + u64::from(t.wMinute) * 60 + u64::from(t.wSecond);
+    let age = time.elapsed().map_or(0, |d| d.as_secs());
+    match age.checked_sub(today).map(|s| s / 86_400) {
+        None => "Today",
+        Some(0) => "Yesterday",
+        Some(1..=6) => "Last 7 days",
+        Some(7..=30) => "Last 30 days",
+        Some(_) => "Older",
+    }
+}
+
+pub fn ago(time: SystemTime) -> String {
+    match time.elapsed().map_or(0, |d| d.as_secs()) / 60 {
+        0 => "Just now".into(),
+        m @ 1..60 => format!("{m} min ago"),
+        m @ 60..1440 => format!("{} h ago", m / 60),
+        1440..2880 => "1 day ago".into(),
+        m => format!("{} days ago", m / 1440),
+    }
 }
 
 /// Which files have to go so that the folder fits the limit: the oldest ones, never the newest.

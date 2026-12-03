@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::{
-    fs, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
 };
 
@@ -152,10 +152,6 @@ pub struct App {
     pub frost: u32,
     pub smoke: u32,
     pub bend: u32,
-    pub live_preview: bool,
-    /// Keeps the window out of captures while it previews a monitor, so it does not film itself.
-    pub hide_in_preview: bool,
-    pub preview_fps: u32,
     pub autostart: bool,
     pub start_minimized: bool,
     pub focus_after_game: bool,
@@ -171,9 +167,6 @@ impl Default for App {
             frost: 55,
             smoke: 62,
             bend: 100,
-            live_preview: true,
-            hide_in_preview: true,
-            preview_fps: 15,
             autostart: false,
             start_minimized: false,
             focus_after_game: false,
@@ -447,8 +440,7 @@ pub struct Hotkey {
 }
 
 impl Hotkey {
-    /// Takes modifiers plus F1-F24, a letter or a digit. Letters and digits need a modifier, so
-    /// a hotkey can't swallow normal typing.
+    /// Takes modifiers plus any key or mouse button except Esc and the two main buttons.
     pub fn parse(text: &str) -> Result<Self, String> {
         let invalid = || format!("\"{text}\" is not a hotkey; use something like Alt+F10");
         let (mut modifiers, mut key) = (0, None);
@@ -460,19 +452,76 @@ impl Hotkey {
                 "WIN" => modifiers |= 8,
                 _ if key.is_some() => return Err(invalid()),
                 other => {
-                    let function = other.strip_prefix('F').and_then(|n| n.parse::<u32>().ok());
-                    key = match (function, other.as_bytes()) {
-                        (Some(n @ 1..=24), _) => Some((0x6F + n, true)),
-                        (_, [c]) if c.is_ascii_alphanumeric() => Some((u32::from(*c), false)),
-                        _ => return Err(invalid()),
-                    };
+                    let code = (0..=255)
+                        .find(|c| Self::usable(*c) && Self::name(*c).eq_ignore_ascii_case(other));
+                    key = Some(code.ok_or_else(invalid)?);
                 }
             }
         }
-        match key {
-            Some((key, function)) if function || modifiers & !4 != 0 => Ok(Self { modifiers, key }),
-            _ => Err(invalid()),
+        let key = key.ok_or_else(invalid)?;
+        Ok(Self { modifiers, key })
+    }
+
+    /// False for codes without a key, modifiers, Esc and the left and right mouse button.
+    pub fn usable(code: u32) -> bool {
+        !matches!(code, 0..=3 | 7 | 0x10..=0x12 | 0x1B | 0x5B | 0x5C | 0xA0..=0xA5 | 0xE7 | 0xFF..)
+    }
+
+    fn name(code: u32) -> String {
+        if let Some((_, name)) = KEYS.iter().find(|(c, _)| *c == code) {
+            return (*name).into();
         }
+        match code {
+            0x30..=0x39 | 0x41..=0x5A => char::from(code as u8).into(),
+            0x60..=0x69 => format!("Num{}", code - 0x60),
+            0x70..=0x87 => format!("F{}", code - 0x6F),
+            // Keys that differ between keyboard layouts, media keys and rare ones.
+            _ => format!("Key{code:02X}"),
+        }
+    }
+}
+
+const KEYS: [(u32, &str); 29] = [
+    (0x04, "Mouse3"),
+    (0x05, "Mouse4"),
+    (0x06, "Mouse5"),
+    (0x08, "Backspace"),
+    (0x09, "Tab"),
+    (0x0C, "Clear"),
+    (0x0D, "Enter"),
+    (0x13, "Pause"),
+    (0x14, "CapsLock"),
+    (0x20, "Space"),
+    (0x21, "PageUp"),
+    (0x22, "PageDown"),
+    (0x23, "End"),
+    (0x24, "Home"),
+    (0x25, "Left"),
+    (0x26, "Up"),
+    (0x27, "Right"),
+    (0x28, "Down"),
+    (0x2C, "PrintScreen"),
+    (0x2D, "Insert"),
+    (0x2E, "Delete"),
+    (0x5D, "Menu"),
+    (0x6A, "NumMultiply"),
+    (0x6B, "NumPlus"),
+    (0x6D, "NumMinus"),
+    (0x6E, "NumComma"),
+    (0x6F, "NumDivide"),
+    (0x90, "NumLock"),
+    (0x91, "ScrollLock"),
+];
+
+/// The text the settings file uses; `parse` reads it.
+impl fmt::Display for Hotkey {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for (flag, name) in [(2, "Ctrl+"), (1, "Alt+"), (4, "Shift+"), (8, "Win+")] {
+            if self.modifiers & flag != 0 {
+                f.write_str(name)?;
+            }
+        }
+        f.write_str(&Self::name(self.key))
     }
 }
 
@@ -550,8 +599,8 @@ impl Settings {
         self.recording.validate()?;
         self.audio.validate()?;
         let a = &self.app;
-        if a.frost > 100 || a.smoke > 100 || a.bend > 200 || !(1..=60).contains(&a.preview_fps) {
-            return Err("a glass or preview setting is out of range".into());
+        if a.frost > 100 || a.smoke > 100 || a.bend > 200 {
+            return Err("a glass setting is out of range".into());
         }
         if self.sounds.volume > 150 {
             return Err(format!("sound volume {} is above 150%", self.sounds.volume));
@@ -678,7 +727,7 @@ mod tests {
             ("clip.nothing", "1"),
             ("version", "2"),
             ("hotkeys.record", "Alt+F8"),
-            ("hotkeys.record", "A"),
+            ("hotkeys.record", "Esc"),
         ] {
             assert!(s.set(name, value).is_err(), "{name} = {value}");
         }
@@ -746,8 +795,21 @@ mod tests {
         assert_eq!(key("Alt+F10"), Ok((1, 0x79)));
         assert_eq!(key("ctrl + shift + c"), Ok((6, 0x43)));
         assert_eq!(key("F8"), Ok((0, 0x77)));
-        for bad in ["", "Alt", "Alt+F25", "Shift+A", "Alt+A+B", "Alt+?"] {
+        for bad in [
+            "", "Alt", "Alt+F25", "Esc", "Alt+A+B", "Alt+?", "Key01", "Key1B",
+        ] {
             assert!(key(bad).is_err(), "{bad}");
+        }
+        for code in 0..=255 {
+            let hotkey = Hotkey {
+                modifiers: 3,
+                key: code,
+            };
+            let fine = Hotkey::usable(code);
+            assert_eq!(
+                Hotkey::parse(&hotkey.to_string()).ok(),
+                fine.then_some(hotkey)
+            );
         }
     }
 

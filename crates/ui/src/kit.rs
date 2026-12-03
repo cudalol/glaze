@@ -80,6 +80,15 @@ impl Memory {
         self.active != 0 || self.menu.is_some() || self.edit.is_some() || self.listening != 0
     }
 
+    /// True while a hotkey box waits for a key.
+    pub fn listening(&self) -> bool {
+        self.listening != 0
+    }
+
+    pub fn stop_listening(&mut self) {
+        self.listening = 0;
+    }
+
     pub fn close_menu(&mut self) {
         self.menu = None;
     }
@@ -419,7 +428,13 @@ impl<'a> Kit<'a> {
     }
 
     /// Waits for a key combination and returns it, such as `Alt+F10`.
-    pub fn hotkey(&mut self, name: &str, a: Area, value: &str) -> Option<String> {
+    pub fn hotkey(
+        &mut self,
+        name: &str,
+        a: Area,
+        value: &str,
+        usable: fn(u32) -> bool,
+    ) -> Option<(u32, u32)> {
         let id = id_of(name);
         let waiting = self.m.listening == id;
         if waiting {
@@ -430,29 +445,24 @@ impl<'a> Kit<'a> {
                 self.m.listening = 0;
                 return None;
             }
-            let code = self.input.keys.iter().copied().find_map(|k| match k {
-                0x70..=0x87 => Some(format!("F{}", k - 0x6F)),
-                0x30..=0x39 | 0x41..=0x5A => char::from_u32(u32::from(k)).map(String::from),
-                _ => None,
-            })?;
+            let code = u32::from(*self.input.keys.iter().find(|k| usable(u32::from(**k)))?);
             self.m.listening = 0;
-            let mut text = String::new();
-            for (held, part) in [
-                (self.input.ctrl, "Ctrl+"),
-                (self.input.alt, "Alt+"),
-                (self.input.shift, "Shift+"),
-                (self.input.win, "Win+"),
-            ] {
-                if held {
-                    text.push_str(part);
-                }
-            }
-            return Some(text + &code);
+            // The flags of Windows hotkeys.
+            let i = &self.input;
+            let held = [(i.alt, 1), (i.ctrl, 2), (i.shift, 4), (i.win, 8)];
+            let modifiers = held.iter().filter(|h| h.0).map(|h| h.1).sum();
+            return Some((modifiers, code));
         }
         if self.button(name, a, value) {
             self.m.listening = id;
         }
         None
+    }
+
+    /// What is being typed into a field that isn't confirmed yet.
+    pub fn typing(&self, name: &str) -> Option<&str> {
+        let (id, text) = self.m.edit.as_ref()?;
+        (*id == id_of(name)).then_some(text)
     }
 
     /// Starts an area that scrolls. `height` is what its content needed last time.

@@ -35,7 +35,6 @@ mod hotkeys;
 mod jobs;
 mod names;
 mod outputs;
-mod preview;
 mod recorder;
 mod screens;
 mod sound;

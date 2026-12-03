@@ -131,6 +131,11 @@ impl Choice {
         }
     }
 
+    /// True for another window of the wanted program, or the same one under a new title.
+    pub fn same_program(&self, now: &settings::Source) -> bool {
+        matches!(self, Self::Window(w) if w.exe.eq_ignore_ascii_case(&now.window_exe))
+    }
+
     pub fn apply(&self, to: &mut settings::Source) {
         match self {
             Self::Monitor(i) => choose_monitor(to, *i),
@@ -148,10 +153,15 @@ pub fn choices() -> Vec<(String, Choice)> {
             (name, Choice::Monitor(i))
         })
         .collect();
-    let open = windows().unwrap_or_default().into_iter();
-    list.extend(
-        open.filter(|w| !w.minimised)
-            .map(|w| (w.title.clone(), Choice::Window(w))),
-    );
+    // The same program and title twice helps nobody.
+    let mut seen = std::collections::HashSet::new();
+    let mut open = windows().unwrap_or_default();
+    open.retain(|w| seen.insert((w.exe.clone(), w.title.clone())));
+    open.sort_by_key(|w| (w.minimised, w.exe.to_lowercase()));
+    list.extend(open.into_iter().map(|w| {
+        let program = w.exe.trim_end_matches(".exe");
+        let end = if w.minimised { " (minimised)" } else { "" };
+        (format!("{program}{end}: {}", w.title), Choice::Window(w))
+    }));
     list
 }

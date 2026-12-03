@@ -1,11 +1,11 @@
-use crate::{Gpu, Source, dxgi::Duplication, source::client_box};
+use crate::{Gpu, Source, cursor::Cursor, dxgi::Duplication, source::client_box};
 use std::{
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc::{Receiver, sync_channel},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::{
     Foundation::{Metadata::ApiInformation, TypedEventHandler},
@@ -15,10 +15,11 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::{HWND, RECT},
+        Foundation::{HWND, POINT, RECT},
         Graphics::{
             Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D},
             Dxgi::{IDXGIDevice, IDXGIOutputDuplication},
+            Gdi::{ClientToScreen, GetMonitorInfoW, HMONITOR, MONITORINFO},
         },
         System::Com::CoIncrementMTAUsage,
         System::WinRT::{
@@ -163,9 +164,14 @@ struct WgcCapture {
     _item: GraphicsCaptureItem,
     /// Set for windows, whose title bar and borders are cropped off.
     window: Option<HWND>,
+    monitor: Option<HMONITOR>,
+    cursor: Option<Cursor>,
+    /// True while we draw the cursor instead of Windows.
+    ours: bool,
+    checked: Instant,
 }
 
-// SAFETY: the window handle is an identifier, and the WinRT objects are agile.
+// SAFETY: the window handle and monitor handles are identifiers, and the WinRT objects are agile.
 unsafe impl Send for WgcCapture {}
 
 fn session_has(property: &str) -> bool {
@@ -233,8 +239,11 @@ impl WgcCapture {
                 duration: 10_000_000 / i64::from(options.fps) / 2,
             })?;
         }
-        if !options.cursor {
-            if session_has("IsCursorCaptureEnabled") {
+        let can_hide = session_has("IsCursorCaptureEnabled");
+        let ours = options.cursor && can_hide && Cursor::ours();
+        tracing::info!(ours, "who draws the cursor");
+        if !options.cursor || ours {
+            if can_hide {
                 session.SetIsCursorCaptureEnabled(false)?;
             } else {
                 tracing::warn!("this Windows version can't hide the cursor");
@@ -256,11 +265,53 @@ impl WgcCapture {
             closed,
             _item: item,
             window,
+            monitor: match source {
+                Source::Monitor(m) => Some(m.handle),
+                Source::Window(_) => None,
+            },
+            cursor: (options.cursor && can_hide).then(|| Cursor::new(gpu)),
+            ours,
+            checked: Instant::now(),
         })
+    }
+
+    /// Where the top left of what `crop` belongs to is on the screen.
+    fn corner(&self, crop: Option<RECT>) -> Option<POINT> {
+        let mut at = POINT::default();
+        // SAFETY: every pointer is live and sized; Windows rejects stale handles.
+        unsafe {
+            if let Some(monitor) = self.monitor {
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                GetMonitorInfoW(monitor, &mut info).ok().ok()?;
+                (at.x, at.y) = (info.rcMonitor.left, info.rcMonitor.top);
+            } else {
+                ClientToScreen(self.window?, &mut at).ok().ok()?;
+                let crop = crop?;
+                (at.x, at.y) = (at.x - crop.left, at.y - crop.top);
+            }
+        }
+        Some(at)
+    }
+
+    /// Hands the cursor over when a fullscreen program comes to the front or leaves it.
+    fn watch_cursor(&mut self) {
+        if self.cursor.is_none() || self.checked.elapsed() < Duration::from_millis(200) {
+            return;
+        }
+        self.checked = Instant::now();
+        let ours = Cursor::ours();
+        if ours != self.ours && self.session.SetIsCursorCaptureEnabled(!ours).is_ok() {
+            tracing::info!(ours, "cursor handed over");
+            self.ours = ours;
+        }
     }
 
     /// Waits up to `timeout`. `None` is normal: WGC only sends frames when the screen changes.
     fn next(&mut self, timeout: Duration) -> Result<Option<Frame>> {
+        self.watch_cursor();
         // An empty pool is reported as an error with a success code.
         let raw = match self.pool.TryGetNextFrame() {
             Ok(frame) => frame,
@@ -294,6 +345,23 @@ impl WgcCapture {
                 desc.Height.min(content.Height.max(0) as u32),
             );
             usable = crop.is_some();
+        }
+        let mut texture = texture;
+        if self.ours
+            && usable
+            && let Some(corner) = self.corner(crop)
+            && let Some(cursor) = &mut self.cursor
+        {
+            match cursor.draw(&texture, corner) {
+                Ok(Some(with)) => texture = with,
+                Ok(None) => {}
+                // Better without it than no recording.
+                Err(e) => {
+                    tracing::warn!("the cursor can't be drawn: {e}");
+                    self.ours = false;
+                    self.cursor = None;
+                }
+            }
         }
         let frame = usable.then_some(Frame {
             texture,

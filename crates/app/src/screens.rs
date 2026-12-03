@@ -1,16 +1,16 @@
 //! What the window shows. Everything here only draws and changes `Ui`; the window carries it out.
 
 use crate::{
-    engine,
+    engine, hotkeys,
     jobs::{Kind, Queue, State, free_name},
     outputs::Command,
-    preview::Preview,
     sources, system,
 };
 use glaze_audio::{Capture, Input as Sound, Kind as SoundKind};
 use glaze_blur::Config;
 use glaze_settings::{
-    AfterClip, AudioKind, AudioSource, Codec, Encoder, Format, Method, RateControl, Settings, Theme,
+    AfterClip, AudioKind, AudioSource, Codec, Encoder, Format, Hotkey, Method, RateControl,
+    Settings, Theme,
 };
 use glaze_ui::{
     glass::{Align, Area, Panel},
@@ -27,19 +27,19 @@ use std::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    Capture,
-    Library,
+    Clips,
+    Recorder,
     Blur,
     Export,
     Settings,
 }
 
-pub const PAGES: [(Page, &str); 5] = [
-    (Page::Capture, "Capture"),
-    (Page::Library, "Library"),
-    (Page::Blur, "Blur"),
-    (Page::Export, "Export"),
-    (Page::Settings, "Settings"),
+pub const PAGES: [(Page, &str, char); 5] = [
+    (Page::Clips, "Clips", '\u{E8B2}'),
+    (Page::Recorder, "Recorder", '\u{E7C8}'),
+    (Page::Blur, "Blur", '\u{E7AD}'),
+    (Page::Export, "Export", '\u{E898}'),
+    (Page::Settings, "Settings", '\u{E713}'),
 ];
 
 pub const SECTIONS: [(&str, char); 12] = [
@@ -82,7 +82,8 @@ pub struct Ui {
     pub section: usize,
     pub memory: Memory,
     pub queue: Queue,
-    pub preview: Option<Preview>,
+    search: String,
+    game: String,
     pub wishes: Vec<Wish>,
     pub blur: Config,
     pub presets: Vec<String>,
@@ -301,6 +302,25 @@ impl Rows<'_, '_> {
         )
     }
 
+    /// `pick` for half a page.
+    fn narrow(&mut self, title: &str, items: &[String], now: usize) -> Option<usize> {
+        let a = self.row(title, "", 170.0);
+        let place = Area::new(a.x, a.y + 5.0, 170.0, 34.0);
+        self.k.choice(title, place, items, now)
+    }
+
+    /// A list of numbers that always contains the current one.
+    fn numbers(&mut self, title: &str, list: &[u32], now: u32, unit: &str) -> Option<u32> {
+        let mut list = list.to_vec();
+        if !list.contains(&now) {
+            list.push(now);
+            list.sort_unstable();
+        }
+        let labels: Vec<String> = list.iter().map(|n| format!("{n} {unit}")).collect();
+        let at = list.iter().position(|n| *n == now).unwrap_or(0);
+        self.narrow(title, &labels, at).map(|i| list[i])
+    }
+
     fn field(&mut self, title: &str, about: &str, value: &mut String, w: f32) -> bool {
         let a = self.row(title, about, w);
         self.k.field(
@@ -344,11 +364,12 @@ impl Rows<'_, '_> {
 impl Ui {
     pub fn new(settings: Settings, queue: Queue) -> Self {
         let mut ui = Self {
-            page: Page::Capture,
+            page: Page::Clips,
             section: 0,
             memory: Memory::default(),
             queue,
-            preview: None,
+            search: String::new(),
+            game: String::new(),
             wishes: Vec::new(),
             blur: Config::default(),
             presets: Vec::new(),
@@ -437,8 +458,25 @@ impl Ui {
         }
         self.refreshed = Some(Instant::now());
         self.targets = sources::choices();
-        if self.page == Page::Settings || self.page == Page::Capture {
+        // Pictures for the website don't show what runs on this computer.
+        if std::env::var_os("GLAZE_PICTURE_FOLDER").is_some() {
+            self.targets
+                .retain(|(_, c)| matches!(c, sources::Choice::Monitor(_)));
+            self.playing = names(&["Discord.exe", "javaw.exe", "Spotify.exe"]);
+            return;
+        }
+        if self.page == Page::Settings {
             self.playing = glaze_audio::playing_apps().unwrap_or_default();
+            // Programs that are quiet so far can be chosen too.
+            for (_, choice) in &self.targets {
+                if let sources::Choice::Window(w) = choice
+                    && w.exe != "unknown"
+                    && !self.playing.iter().any(|p| p.eq_ignore_ascii_case(&w.exe))
+                {
+                    self.playing.push(w.exe.clone());
+                }
+            }
+            self.playing.sort_by_key(|p| p.to_lowercase());
             self.inputs = glaze_audio::inputs().unwrap_or_default();
         }
     }
@@ -480,7 +518,7 @@ impl Ui {
                 [1.0, 1.0, 1.0, 0.45 + a.smoke as f32 / 400.0]
             } else {
                 match a.theme {
-                    Theme::Glaze if self.preview.is_none() => [0.10, 0.36, 0.86, 0.34],
+                    Theme::Glaze => [0.10, 0.36, 0.86, 0.34],
                     _ => [1.0, 1.0, 1.0, 0.02],
                 }
             },
@@ -504,23 +542,22 @@ impl Ui {
                 solid(area, radius)
             }
         };
-        let mut list = vec![
-            glass(Area::new(24.0, 20.0, 124.0, 44.0), 22.0),
-            glass(nav(w), 22.0),
-            glass(Area::new(w - 144.0, 20.0, 120.0, 44.0), 22.0),
-        ];
+        let mut list = vec![glass(side(h), 28.0), glass(top(w), 22.0)];
+        let all = body(w, h);
         match self.page {
-            Page::Capture => {
-                list.push(glass(side(w, h), 28.0));
-                list.push(glass(dock(w, h), 30.0));
+            Page::Clips if self.chosen.is_none() => list.push(glass(all, 28.0)),
+            Page::Recorder => {
+                let (strip, left, right) = recorder_areas(w, h);
+                list.extend([strip, left, right].map(|a| glass(a, 28.0)));
             }
             Page::Settings => {
-                list.push(glass(Area::new(24.0, 84.0, 220.0, h - 108.0), 28.0));
-                list.push(glass(Area::new(260.0, 84.0, w - 284.0, h - 108.0), 28.0));
+                list.push(glass(Area { w: 204.0, ..all }, 28.0));
+                let x = all.x + 220.0;
+                list.push(glass(Area::new(x, all.y, all.w - 220.0, all.h), 28.0));
             }
             _ => {
-                list.push(glass(Area::new(24.0, 84.0, w - 392.0, h - 108.0), 28.0));
-                list.push(glass(Area::new(w - 352.0, 84.0, 328.0, h - 108.0), 28.0));
+                list.push(glass(left(w, h), 28.0));
+                list.push(glass(right(w, h), 28.0));
             }
         }
         list
@@ -528,39 +565,11 @@ impl Ui {
 
     pub fn draw(&mut self, k: &mut Kit, w: f32, h: f32) {
         self.refresh();
-        let logo = Area::new(38.0, 28.0, 28.0, 28.0);
-        let icon = include_bytes!("../../../assets/glaze-64.bgra");
-        k.p.image(1, logo, 8.0, (64, 64), icon);
-        k.text(
-            Area::new(76.0, 20.0, 70.0, 44.0),
-            "Glaze",
-            16.0,
-            700,
-            Align::Left,
-        );
-        let bar = nav(w);
-        for (i, (page, name)) in PAGES.iter().enumerate() {
-            let a = Area::new(bar.x + 10.0 + i as f32 * 96.0, bar.y + 4.0, 96.0, 36.0);
-            let chosen = *page == self.page;
-            if k.click(name, a, 18.0) {
-                self.page = *page;
-                self.files_seen = None;
-            }
-            if chosen {
-                k.text(a, name, 14.0, 700, Align::Center);
-                k.p.fill(
-                    Area::new(a.x + 38.0, a.y + 31.0, 20.0, 3.0),
-                    1.5,
-                    k.c.strong,
-                );
-            } else {
-                let style = glaze_ui::glass::Type {
-                    color: if k.over(a) { k.c.text } else { k.c.soft },
-                    ..k.style(14.0, 400, Align::Center)
-                };
-                k.p.text(a, name, style);
-            }
-        }
+        self.sidebar(k, h);
+        let bar = top(w);
+        let title = Area::new(bar.x + 22.0, bar.y, 120.0, bar.h);
+        let name = PAGES.iter().find(|p| p.0 == self.page).map_or("", |p| p.1);
+        k.text(title, name, 16.0, 700, Align::Left);
         for (i, (icon, wish)) in [
             ('\u{E921}', Wish::Minimize),
             ('\u{E922}', Wish::Maximize),
@@ -576,8 +585,8 @@ impl Ui {
             }
         }
         match self.page {
-            Page::Capture => self.capture(k, w, h),
-            Page::Library => self.library(k, w, h),
+            Page::Clips => self.library(k, w, h),
+            Page::Recorder => self.recorder(k, w, h),
             Page::Blur => self.blur_page(k, w, h),
             Page::Export => self.export_page(k, w, h),
             Page::Settings => self.settings_page(k, w, h),
@@ -606,181 +615,120 @@ impl Ui {
         k.finish(Area::new(0.0, 0.0, w, h));
     }
 
-    fn source_row(&mut self, k: &mut Kit, a: Area) {
-        let items: Vec<String> = self.targets.iter().map(|(n, _)| n.clone()).collect();
-        let now = self
-            .targets
-            .iter()
-            .position(|(_, c)| c.is(&self.settings.source))
-            .unwrap_or(usize::MAX);
-        if let Some(i) = k.choice("source", a, &items, now) {
-            self.targets[i].1.apply(&mut self.settings.source);
+    fn sidebar(&mut self, k: &mut Kit, h: f32) {
+        let a = side(h);
+        let logo = Area::new(a.x + 18.0, a.y + 18.0, 32.0, 32.0);
+        let icon = include_bytes!("../../../assets/glaze-64.bgra");
+        k.p.image(1, logo, 9.0, (64, 64), icon);
+        let text = Area::new(a.x + 60.0, a.y + 18.0, 100.0, 32.0);
+        k.text(text, "Glaze", 18.0, 700, Align::Left);
+        for (i, (page, name, icon)) in PAGES.iter().enumerate() {
+            let a = Area::new(a.x + 12.0, a.y + 70.0 + i as f32 * 44.0, a.w - 24.0, 40.0);
+            if k.click(&format!("page {name}"), a, 14.0) {
+                self.page = *page;
+                self.files_seen = None;
+            }
+            let chosen = *page == self.page;
+            if chosen || k.over(a) {
+                k.p.fill(a, 14.0, if chosen { k.c.hover } else { k.c.track });
+            }
+            let place = Area::new(a.x + 12.0, a.y, 24.0, a.h);
+            k.p.icon(place, *icon, k.style(16.0, 400, Align::Center));
+            let text = Area::new(a.x + 48.0, a.y, a.w - 56.0, a.h);
+            let weight = if chosen { 700 } else { 400 };
+            k.text(text, name, 14.0, weight, Align::Left);
+        }
+
+        // Recording stays in reach on every page.
+        let (replay, recording, starting) = {
+            let s = engine::status();
+            let time = s.recording.as_ref().map(|(_, t)| t.elapsed().as_secs());
+            (s.replay, time, s.starting)
+        };
+        let (x, wide) = (a.x + 16.0, a.w - 32.0);
+        let mut y = a.y + a.h - 212.0;
+        k.p.fill(Area::new(x, y - 12.0, wide, 1.0), 0.0, k.c.line);
+        let (state, color) = match (recording, replay, starting) {
+            (Some(_), ..) => ("Recording", RED),
+            (_, _, true) => ("Starting", k.c.soft),
+            (_, true, _) => ("Replay is on", k.c.strong),
+            _ => ("Replay is off", k.c.track),
+        };
+        k.p.fill(Area::new(x + 2.0, y + 8.0, 10.0, 10.0), 5.0, color);
+        let line = Area::new(x + 20.0, y, wide - 20.0, 26.0);
+        k.text(line, state, 13.0, 600, Align::Left);
+        if let Some(seconds) = recording {
+            k.text(line, &clock(seconds), 13.0, 600, Align::Right);
+        }
+        y += 34.0;
+        self.source_row(k, Area::new(x, y, wide, 34.0));
+        y += 44.0;
+        let keys = self.settings.hotkeys.clone();
+        let area = Area::new(x, y, wide, 46.0);
+        if k.main_button("save", area, "Save clip", &hotkeys::shown(&keys.save_clip)) {
+            self.wishes.push(Wish::Send(Command::SaveClip));
+        }
+        y += 56.0;
+        let half = (wide - 8.0) / 2.0;
+        let record = if recording.is_some() {
+            "Stop"
+        } else {
+            "Record"
+        };
+        let buffer = if replay { "Replay off" } else { "Replay on" };
+        for (i, (name, text, key, command)) in [
+            ("record", record, &keys.record, Command::ToggleRecording),
+            ("replay", buffer, &keys.replay, Command::ToggleReplay),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let a = Area::new(x + i as f32 * (half + 8.0), y, half, 34.0);
+            if k.button(name, a, text) {
+                self.wishes.push(Wish::Send(command));
+            }
+            let below = Area::new(a.x, y + 36.0, half, 22.0);
+            k.soft(below, &hotkeys::shown(key), 12.0, Align::Center);
         }
     }
 
-    fn capture(&mut self, k: &mut Kit, w: f32, h: f32) {
-        let (replay, recording, starting, seconds, numbers, encoder) = {
+    fn source_row(&mut self, k: &mut Kit, a: Area) {
+        let wanted = &self.settings.source;
+        let mut items: Vec<String> = self.targets.iter().map(|(n, _)| n.clone()).collect();
+        let find = |test: &dyn Fn(&sources::Choice) -> bool| {
+            self.targets.iter().position(|(_, c)| test(c))
+        };
+        // Titles change while a program runs.
+        let now = find(&|c| c.is(wanted)).or_else(|| find(&|c| c.same_program(wanted)));
+        let now = now.unwrap_or_else(|| {
+            items.push(if wanted.window_exe.is_empty() {
+                format!("Monitor {} (not found)", wanted.monitor + 1)
+            } else {
+                format!("{} (not open)", wanted.window_exe)
+            });
+            items.len() - 1
+        });
+        if let Some(i) = k.choice("source", a, &items, now)
+            && let Some((_, choice)) = self.targets.get(i)
+        {
+            choice.apply(&mut self.settings.source);
+        }
+    }
+
+    fn recorder(&mut self, k: &mut Kit, w: f32, h: f32) {
+        let (recording, replay, seconds, numbers) = {
             let s = engine::status();
             let numbers = (s.delivered, s.dropped, s.duplicated);
             let time = s.recording.as_ref().map(|(_, t)| t.elapsed().as_secs());
-            (
-                s.replay,
-                time,
-                s.starting,
-                s.seconds.clone(),
-                numbers,
-                s.encoder.clone(),
-            )
+            (time, s.replay, s.seconds.clone(), numbers)
         };
-        if self.preview.is_none() {
-            let a = Area::new(24.0, h / 2.0 - 60.0, w - 392.0, 30.0);
-            k.text(a, "No live preview", 18.0, 600, Align::Center);
-        }
-        let a = side(w, h);
-        let (x, wide) = (a.x + 22.0, a.w - 44.0);
-        let mut y = a.y + 18.0;
-        k.text(Area::new(x, y, wide, 26.0), "Video", 15.0, 700, Align::Left);
-        y += 34.0;
-        let cell = Area::new(x, y, wide, 34.0);
-        self.source_row(k, cell);
-        let s = &mut self.settings;
-        y += 44.0;
-        let half = (wide - 10.0) / 2.0;
-        let sizes = ["source", "720p", "1080p", "1440p", "2160p"];
-        let now = sizes.iter().position(|r| *r == s.recording.resolution);
-        let left = Area::new(x, y, half, 34.0);
-        if let Some(i) = k.choice(
-            "size",
-            left,
-            &names(&["Source size", "720p", "1080p", "1440p", "4K"]),
-            now.unwrap_or(9),
-        ) {
-            s.recording.resolution = sizes[i].into();
-        }
-        let rates = [30, 60, 120, 144, 165, 240];
-        let labels: Vec<String> = rates.iter().map(|r| format!("{r} FPS")).collect();
-        let now = rates
-            .iter()
-            .position(|r| *r == s.recording.fps)
-            .unwrap_or(9);
-        let right = Area::new(x + half + 10.0, y, half, 34.0);
-        if let Some(i) = k.choice("fps", right, &labels, now) {
-            s.recording.fps = rates[i];
-        }
-        y += 44.0;
-        k.soft(Area::new(x, y, 90.0, 24.0), "Bitrate", 13.0, Align::Left);
-        let text = format!("{} Mbps", s.recording.bitrate_mbps);
-        k.text(
-            Area::new(x + 90.0, y, wide - 90.0, 24.0),
-            &text,
-            13.0,
-            600,
-            Align::Right,
-        );
-        k.slider(
-            "bitrate",
-            Area::new(x, y + 24.0, wide, 22.0),
-            &mut s.recording.bitrate_mbps,
-            (5, 300),
-            5,
-        );
-        y += 58.0;
-        k.text(Area::new(x, y, wide, 26.0), "Audio", 15.0, 700, Align::Left);
-        y += 32.0;
-        let bottom = a.y + a.h - 154.0;
-        self.meter();
-        for (i, source) in self.settings.audio.sources.iter_mut().enumerate() {
-            if y + 34.0 > bottom {
-                break;
-            }
-            let mut on = !source.muted;
-            if k.checkbox(
-                &format!("mix{i}"),
-                Area::new(x, y + 7.0, 20.0, 20.0),
-                &mut on,
-            ) {
-                source.muted = !on;
-            }
-            let name = label(source);
-            k.text(
-                Area::new(x + 30.0, y, 120.0, 34.0),
-                &name,
-                13.0,
-                400,
-                Align::Left,
-            );
-            let bar = Area::new(x + 158.0, y + 15.0, wide - 158.0, 4.0);
-            k.p.fill(bar, 2.0, k.c.track);
-            let level = self.levels.get(i).copied().unwrap_or(0.0);
-            let part = ((20.0 * level.max(1e-4).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
-            k.p.fill(
-                Area {
-                    w: bar.w * part,
-                    ..bar
-                },
-                2.0,
-                k.c.strong,
-            );
-            y += 36.0;
-        }
-        let keys = self.settings.hotkeys.clone();
-        let y = a.y + a.h - 142.0;
-        if k.main_button(
-            "save",
-            Area::new(x, y, wide, 46.0),
-            "Save clip",
-            &keys.save_clip,
-        ) {
-            self.wishes.push(Wish::Send(Command::SaveClip));
-        }
-        let text = if recording.is_some() {
-            "Stop recording"
-        } else {
-            "Start recording"
-        };
-        if k.button("record", Area::new(x, y + 54.0, half, 34.0), text) {
-            self.wishes.push(Wish::Send(Command::ToggleRecording));
-        }
-        let text = if replay { "Replay off" } else { "Replay on" };
-        if k.button(
-            "replay",
-            Area::new(x + half + 10.0, y + 54.0, half, 34.0),
-            text,
-        ) {
-            self.wishes.push(Wish::Send(Command::ToggleReplay));
-        }
-        k.soft(
-            Area::new(x, y + 94.0, half, 24.0),
-            &keys.record,
-            12.0,
-            Align::Center,
-        );
-        k.soft(
-            Area::new(x + half + 10.0, y + 94.0, half, 24.0),
-            &keys.replay,
-            12.0,
-            Align::Center,
-        );
-
-        let d = dock(w, h);
-        let x = d.x + 26.0;
-        let state = match (recording, replay, starting) {
-            (Some(_), ..) => "Recording",
-            (_, _, true) => "Starting",
-            (_, true, _) => "Replay buffer on",
-            _ => "Ready",
-        };
-        let color = if recording.is_some() { RED } else { k.c.soft };
-        k.p.fill(Area::new(x, d.y + 24.0, 10.0, 10.0), 5.0, color);
-        k.soft(
-            Area::new(x + 18.0, d.y + 17.0, 150.0, 24.0),
-            state,
-            13.0,
-            Align::Left,
-        );
-        let time = Area::new(x - 1.0, d.y + 42.0, 180.0, 46.0);
+        let (d, left, audio) = recorder_areas(w, h);
+        let x = d.x + 24.0;
+        let line = Area::new(x, d.y + 17.0, 150.0, 24.0);
+        k.soft(line, "Recording", 13.0, Align::Left);
+        let time = Area::new(x - 1.0, d.y + 42.0, 170.0, 46.0);
         k.text(time, &clock(recording.unwrap_or(0)), 34.0, 600, Align::Left);
-        let strip = Area::new(d.x + 216.0, d.y + 44.0, d.w - 476.0, 40.0);
+        let strip = Area::new(d.x + 206.0, d.y + 44.0, d.w - 466.0, 40.0);
         let total: u64 = seconds.iter().map(|s| u64::from(*s)).sum();
         let title = format!("Last {} seconds", self.settings.clip.seconds);
         k.soft(
@@ -842,7 +790,90 @@ impl Ui {
                 Align::Left,
             );
         }
-        let _ = encoder;
+
+        let mut r = Rows {
+            k,
+            x: left.x + 22.0,
+            y: left.y + 6.0,
+            w: left.w - 44.0,
+        };
+        r.head("Video");
+        let s = &mut self.settings;
+        let sizes = ["source", "720p", "1080p", "1440p", "2160p"];
+        let mut labels = names(&["Source size", "720p", "1080p", "1440p", "4K"]);
+        let mut now = sizes.iter().position(|r| *r == s.recording.resolution);
+        if now.is_none() {
+            labels.push(s.recording.resolution.clone());
+            now = Some(labels.len() - 1);
+        }
+        if let Some(i) = r.narrow("Size", &labels, now.unwrap_or(0))
+            && let Some(size) = sizes.get(i)
+        {
+            s.recording.resolution = (*size).into();
+        }
+        if let Some(new) = r.numbers(
+            "Frame rate",
+            &[30, 60, 120, 144, 165, 240],
+            s.recording.fps,
+            "FPS",
+        ) {
+            s.recording.fps = new;
+        }
+        if let Some(new) = r.numbers(
+            "Clip length",
+            &[15, 30, 60, 120, 180, 300, 600],
+            s.clip.seconds,
+            "seconds",
+        ) {
+            s.clip.seconds = new;
+        }
+        let a = r.row("Bitrate", "", r.w - 110.0);
+        let rate = &mut s.recording.bitrate_mbps;
+        r.k.text(a, &format!("{rate} Mbps"), 13.0, 600, Align::Right);
+        let bar = Area { w: a.w - 90.0, ..a };
+        r.k.slider("bitrate", bar, rate, (5, 300), 5);
+        r.y += 14.0;
+        let more = Area::new(r.x, r.y, 160.0, 34.0);
+        if r.k.button("all video", more, "All video settings") {
+            (self.page, self.section) = (Page::Settings, 2);
+        }
+
+        self.meter();
+        let mut r = Rows {
+            k,
+            x: audio.x + 22.0,
+            y: audio.y + 6.0,
+            w: audio.w - 44.0,
+        };
+        r.head("Audio");
+        let bottom = audio.y + audio.h - 60.0;
+        for (i, source) in self.settings.audio.sources.iter_mut().enumerate() {
+            if r.y + 45.0 > bottom {
+                break;
+            }
+            let a = r.row("", "", r.w / 2.0 - 20.0);
+            let name = Area::new(r.x + 32.0, a.y, r.w / 2.0 - 20.0, a.h);
+            r.k.text(name, &label(source), 14.0, 600, Align::Left);
+            let mut on = !source.muted;
+            let tick = Area::new(r.x, a.y + 12.0, 20.0, 20.0);
+            if r.k.checkbox(&format!("mix{i}"), tick, &mut on) {
+                source.muted = !on;
+            }
+            let bar = Area::new(a.x, a.y + 20.0, a.w, 4.0);
+            r.k.p.fill(bar, 2.0, r.k.c.track);
+            let level = self.levels.get(i).copied().unwrap_or(0.0);
+            let part = ((20.0 * level.max(1e-4).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
+            let full = Area {
+                w: bar.w * part,
+                ..bar
+            };
+            r.k.p.fill(full, 2.0, r.k.c.strong);
+        }
+        r.y += 14.0;
+        let more = Area::new(r.x, r.y, 160.0, 34.0);
+        if r.k.button("all audio", more, "Add apps or a mic") {
+            (self.page, self.section) = (Page::Settings, 5);
+        }
     }
 
     /// Listens to the chosen sources while the window shows levels. Nothing is stored.
@@ -866,25 +897,60 @@ impl Ui {
 
     fn library(&mut self, k: &mut Kit, w: f32, h: f32) {
         self.refresh_files();
-        let list = Area::new(40.0, 100.0, w - 424.0, h - 140.0);
-        if self.files.is_empty() {
+        if self.chosen.as_ref().is_some_and(|c| !c.exists()) {
+            self.chosen = None;
+        }
+        let files = self.filtered(k, w);
+        let open = self.chosen.is_some();
+        let all = if open { left(w, h) } else { body(w, h) };
+        let list = Area::new(all.x + 14.0, all.y + 12.0, all.w - 24.0, all.h - 24.0);
+        if files.is_empty() {
             let a = Area::new(list.x, h / 2.0 - 30.0, list.w, 30.0);
-            k.text(a, "No videos yet", 20.0, 600, Align::Center);
-            let text = "Save a clip or start a recording and it shows up here.";
+            let (head, text) = if self.files.is_empty() {
+                (
+                    "No clips yet",
+                    "Turn the replay on and save your first clip.",
+                )
+            } else {
+                ("Nothing found", "Try another word or game.")
+            };
+            k.text(a, head, 20.0, 600, Align::Center);
             k.soft(Area { y: a.y + 34.0, ..a }, text, 13.0, Align::Center);
         }
-        let columns = ((list.w / 250.0) as usize).max(1);
-        let cell = (list.w - 10.0) / columns as f32;
-        let tall = (cell - 16.0) * 9.0 / 16.0 + 58.0;
-        let rows = self.files.len().div_ceil(columns);
-        let top = k.scroll("library", list, rows as f32 * tall);
-        for (i, file) in self.files.iter().enumerate() {
-            let x = list.x + (i % columns) as f32 * cell;
-            let y = top + (i / columns) as f32 * tall;
+        let columns = ((list.w / 225.0) as usize).max(1);
+        let cell = (list.w - 12.0) / columns as f32;
+        let tall = (cell - 16.0) * 9.0 / 16.0 + 64.0;
+        // Where each video goes, below a line for each day.
+        let (mut y, mut column, mut day) = (0.0, 0, "");
+        let mut heads = Vec::new();
+        let mut places = Vec::new();
+        for file in &files {
+            let new = system::day(file.modified);
+            if new != day {
+                if column > 0 {
+                    y += tall;
+                }
+                heads.push((y, new));
+                (y, column, day) = (y + 38.0, 0, new);
+            }
+            if column == columns {
+                (y, column) = (y + tall, 0);
+            }
+            places.push((column as f32 * cell, y));
+            column += 1;
+        }
+        let height = if files.is_empty() { 0.0 } else { y + tall };
+        let top = k.scroll("library", list, height);
+        for (y, text) in heads {
+            let a = Area::new(list.x + 6.0, top + y + 4.0, list.w, 28.0);
+            k.text(a, text, 15.0, 700, Align::Left);
+        }
+        for (file, (x, y)) in files.iter().zip(places) {
+            let (x, y) = (list.x + x, top + y);
             if y > list.y + list.h || y + tall < list.y {
                 continue;
             }
-            let picture = Area::new(x + 6.0, y + 6.0, cell - 16.0, (cell - 16.0) * 9.0 / 16.0);
+            let picture = Area::new(x + 6.0, y + 4.0, cell - 16.0, (cell - 16.0) * 9.0 / 16.0);
             k.p.fill(picture, 14.0, k.c.track);
             if let Some(Some(t)) = locked(&self.pictures).get(&file.path) {
                 let id = glaze_ui::kit::id_of(&file.path.to_string_lossy());
@@ -892,69 +958,47 @@ impl Ui {
             }
             if self.chosen.as_ref() == Some(&file.path) {
                 k.p.stroke(picture, 14.0, 3.0, k.c.focus);
+            } else if k.over(picture) {
+                k.p.stroke(picture, 14.0, 2.0, k.c.strong);
             }
-            let y = picture.y + picture.h + 4.0;
-            k.text(
-                Area::new(x + 10.0, y, cell - 24.0, 22.0),
-                &file.name,
-                12.5,
-                600,
-                Align::Left,
-            );
-            let size = size_text(file.bytes);
-            k.soft(
-                Area::new(x + 10.0, y + 20.0, cell - 24.0, 20.0),
-                &size,
-                12.0,
-                Align::Left,
-            );
+            let y = picture.y + picture.h + 5.0;
+            let (game, rest) = system::game(&file.name);
+            let line = Area::new(x + 10.0, y, cell - 24.0, 22.0);
+            k.text(line, &format!("{game}{rest}"), 13.0, 600, Align::Left);
+            let text = format!("{}, {}", system::ago(file.modified), size_text(file.bytes));
+            let line = Area {
+                y: y + 20.0,
+                ..line
+            };
+            k.soft(line, &text, 12.0, Align::Left);
             if k.click(&file.path.to_string_lossy(), picture, 14.0) {
-                if self.chosen.as_ref() == Some(&file.path) {
-                    system::open(&file.path.to_string_lossy(), "");
-                }
-                self.chosen = Some(file.path.clone());
-                self.name = file
-                    .path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into();
-                self.cut = (0, 100);
-                if let Some(tools) = self.queue.tools.clone() {
-                    let (length, path) = (self.length.clone(), file.path.clone());
-                    thread::spawn(move || {
-                        let seconds = tools.probe(&path).map_or(0.0, |i| i.seconds);
-                        *locked(&length) = (path, seconds);
-                    });
-                }
+                self.choose(file);
             }
         }
         k.end_scroll();
+        if !open {
+            return;
+        }
 
-        let a = Area::new(w - 352.0, 84.0, 328.0, h - 108.0);
-        let (x, wide) = (a.x + 22.0, a.w - 44.0);
-        let Some(path) = self.chosen.clone().filter(|p| p.exists()) else {
-            let text = Area::new(x, a.y + 24.0, wide, 26.0);
-            k.text(text, "Choose a video", 15.0, 700, Align::Left);
-            let text = Area::new(x, a.y + 54.0, wide, 22.0);
-            k.soft(text, "Click it again to play it.", 13.0, Align::Left);
-            if k.button(
-                "folder",
-                Area::new(x, a.y + 92.0, wide, 34.0),
-                "Open folder",
-            ) {
-                system::open(&self.folder().to_string_lossy(), "");
-            }
+        let a = right(w, h);
+        let (x, wide) = (a.x + 20.0, a.w - 40.0);
+        let Some(path) = self.chosen.clone() else {
             return;
         };
         let mut y = a.y + 22.0;
         k.text(
             Area::new(x, y, wide, 26.0),
-            "Selected video",
+            "Selected clip",
             15.0,
             700,
             Align::Left,
         );
+        let color = k.c.text;
+        let close = Area::new(x + wide - 28.0, y - 1.0, 28.0, 28.0);
+        if k.icon_button("close clip", close, '\u{E711}', color) {
+            self.chosen = None;
+            return;
+        }
         y += 34.0;
         if k.field("rename", Area::new(x, y, wide, 34.0), &mut self.name) {
             let kind = path
@@ -1071,6 +1115,75 @@ impl Ui {
         }
     }
 
+    /// Search and game in the top bar, and the videos that fit them.
+    fn filtered(&mut self, k: &mut Kit, w: f32) -> Vec<system::File> {
+        let bar = top(w);
+        let place = Area::new(bar.x + SEARCH.0, bar.y + 5.0, 210.0, 34.0);
+        k.field("search", place, &mut self.search);
+        let typed = k.typing("search").map(String::from);
+        if self.search.is_empty() && typed.is_none() {
+            let text = Area::new(place.x + 14.0, place.y, 150.0, place.h);
+            k.soft(text, "Search", 13.0, Align::Left);
+        }
+        let wanted = typed.unwrap_or_else(|| self.search.clone()).to_lowercase();
+        let mut games: Vec<String> = self.files.iter().map(|f| system::game(&f.name).0).collect();
+        games.sort();
+        games.dedup();
+        games.insert(0, "All videos".into());
+        let now = games.iter().skip(1).position(|g| *g == self.game);
+        if now.is_none() {
+            self.game.clear();
+        }
+        let place = Area::new(place.x + 220.0, place.y, 170.0, 34.0);
+        if let Some(i) = k.choice("game", place, &games, now.map_or(0, |n| n + 1)) {
+            self.game = if i == 0 {
+                String::new()
+            } else {
+                games[i].clone()
+            };
+        }
+        self.files
+            .iter()
+            .filter(|f| {
+                let game = system::game(&f.name).0.to_lowercase();
+                f.name.to_lowercase().contains(&wanted) || game.contains(&wanted)
+            })
+            .filter(|f| self.game.is_empty() || system::game(&f.name).0 == self.game)
+            .cloned()
+            .collect()
+    }
+
+    /// For pictures of the window.
+    pub fn choose_newest(&mut self) {
+        self.refresh_files();
+        if let Some(file) = self.files.first().cloned() {
+            self.choose(&file);
+        }
+    }
+
+    /// The first click selects a video, the second one plays it.
+    fn choose(&mut self, file: &system::File) {
+        if self.chosen.as_ref() == Some(&file.path) {
+            system::open(&file.path.to_string_lossy(), "");
+            return;
+        }
+        self.chosen = Some(file.path.clone());
+        self.name = file
+            .path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into();
+        self.cut = (0, 100);
+        if let Some(tools) = self.queue.tools.clone() {
+            let (length, path) = (self.length.clone(), file.path.clone());
+            thread::spawn(move || {
+                let seconds = tools.probe(&path).map_or(0.0, |i| i.seconds);
+                *locked(&length) = (path, seconds);
+            });
+        }
+    }
+
     pub fn queue_blur(&self, path: &std::path::Path) {
         let kind = if self.blur.container == "mkv" {
             "mkv"
@@ -1124,7 +1237,7 @@ impl Ui {
         }
         let jobs = self.queue.list();
         if jobs.is_empty() {
-            let text = "Nothing to do. Add videos from the library.";
+            let text = "Nothing to do. Add videos from Clips.";
             k.soft(
                 Area::new(x, a.y + 58.0, wide, 24.0),
                 text,
@@ -1200,8 +1313,8 @@ impl Ui {
     }
 
     fn blur_page(&mut self, k: &mut Kit, w: f32, h: f32) {
-        self.jobs(k, Area::new(w - 352.0, 84.0, 328.0, h - 108.0));
-        let a = Area::new(50.0, 96.0, w - 444.0, h - 132.0);
+        self.jobs(k, right(w, h));
+        let a = inner(left(w, h));
         let height = self.heights.get("blur").copied().unwrap_or(0.0);
         let top = k.scroll("blur page", a, height);
         let before = self.blur.clone();
@@ -1433,14 +1546,14 @@ impl Ui {
     }
 
     fn export_page(&mut self, k: &mut Kit, w: f32, h: f32) {
-        self.jobs(k, Area::new(w - 352.0, 84.0, 328.0, h - 108.0));
+        self.jobs(k, right(w, h));
         self.refresh_files();
-        let a = Area::new(50.0, 96.0, w - 444.0, h - 132.0);
+        let a = inner(left(w, h));
         let mut r = Rows {
             k,
             x: a.x,
             y: a.y,
-            w: a.w,
+            w: a.w - 20.0,
         };
         r.head("TikTok export");
         export_rows(&mut r, &mut self.settings);
@@ -1457,8 +1570,9 @@ impl Ui {
     }
 
     fn settings_page(&mut self, k: &mut Kit, w: f32, h: f32) {
+        let all = body(w, h);
         for (i, (name, icon)) in SECTIONS.iter().enumerate() {
-            let a = Area::new(36.0, 98.0 + i as f32 * 44.0, 196.0, 40.0);
+            let a = Area::new(all.x + 10.0, all.y + 12.0 + i as f32 * 42.0, 184.0, 38.0);
             if k.click(name, a, 14.0) {
                 self.section = i;
             }
@@ -1473,14 +1587,14 @@ impl Ui {
             );
             let weight = if chosen { 700 } else { 400 };
             k.text(
-                Area::new(a.x + 46.0, a.y, 146.0, a.h),
+                Area::new(a.x + 44.0, a.y, 138.0, a.h),
                 name,
                 13.5,
                 weight,
                 Align::Left,
             );
         }
-        let a = Area::new(286.0, 96.0, w - 336.0, h - 132.0);
+        let a = inner(Area::new(all.x + 220.0, all.y, all.w - 220.0, all.h));
         let name = SECTIONS[self.section].0;
         let height = self.heights.get(name).copied().unwrap_or(0.0);
         let top = k.scroll(name, a, height);
@@ -1533,25 +1647,6 @@ impl Ui {
             &mut a.quit_on_close,
         );
         r.switch("Keep the window on top", "", &mut a.keep_on_top);
-        r.head("Preview");
-        r.switch(
-            "Live preview",
-            "Shows your source behind the Capture screen.",
-            &mut a.live_preview,
-        );
-        r.switch(
-            "Hide Glaze in the preview",
-            "Shows what is behind Glaze. The Capture screen is then missing in recordings and screenshots too.",
-            &mut a.hide_in_preview,
-        );
-        r.slide(
-            "Preview FPS",
-            "Higher looks smoother and costs more.",
-            &mut a.preview_fps,
-            (5, 60),
-            5,
-            "",
-        );
         r.head("Reset");
         if r.button(
             "All settings",
@@ -1658,10 +1753,8 @@ impl Ui {
             ..AudioSource::default()
         });
         offer(app_source(&clip_sound()));
-        if !everything {
-            for name in &self.playing {
-                offer(app_source(name));
-            }
+        for name in &self.playing {
+            offer(app_source(name));
         }
         let (mut changed, separate) = (false, a.sources.iter().any(|s| s.track > 1));
         for (source, on) in &mut rows {
@@ -1686,7 +1779,7 @@ impl Ui {
                 5,
             );
         }
-        r.note("More apps appear here while they play sound.");
+        r.note("Tick apps to record only those. Start the app if yours is missing.");
         let mut split = separate;
         let flipped = r.switch(
             "Separate audio tracks",
@@ -1694,6 +1787,18 @@ impl Ui {
             &mut split,
         );
         if changed || flipped {
+            // One app and everything together would record that app twice.
+            let picked = rows.iter().any(|(s, on)| {
+                *on && s.kind == AudioKind::App
+                    && !s.name.eq_ignore_ascii_case(&clip_sound())
+                    && !a
+                        .sources
+                        .iter()
+                        .any(|old| old.kind == s.kind && old.name == s.name)
+            });
+            if picked {
+                rows.retain(|(s, _)| s.kind != AudioKind::System);
+            }
             a.sources = rows
                 .into_iter()
                 .filter(|(_, on)| *on)
@@ -1825,14 +1930,19 @@ impl Ui {
         ] {
             let a = r.row(title, about, 200.0);
             let area = Area::new(a.x, a.y + 13.0, 200.0, 34.0);
-            if let Some(new) = r.k.hotkey(&format!("key {title}"), area, key) {
-                match glaze_settings::Hotkey::parse(&new) {
-                    Ok(_) => *key = new,
-                    Err(_) => engine::say("Letters and digits need Ctrl, Alt or Win", true),
-                }
+            let name = format!("key {title}");
+            let new =
+                r.k.hotkey(&name, area, &hotkeys::shown(key), Hotkey::usable);
+            if let Some((modifiers, code)) = new {
+                let new = Hotkey {
+                    modifiers,
+                    key: code,
+                };
+                *key = new.to_string();
             }
         }
-        r.note("They also work while Shift or Ctrl is held.");
+        r.note("Any key or mouse button works, except Esc and the left and right button. They also work while Shift or Ctrl is held.");
+        r.note("A letter without Ctrl, Alt or Win also fires while you type in a chat.");
         for problem in &self.hotkey_problems {
             r.note(problem);
         }
@@ -2188,6 +2298,9 @@ fn label(source: &AudioSource) -> String {
         AudioKind::App if source.name.eq_ignore_ascii_case(&clip_sound()) => {
             "Glaze clip sound".into()
         }
+        AudioKind::App if source.name.eq_ignore_ascii_case("javaw.exe") => {
+            "Minecraft (Java)".into()
+        }
         AudioKind::App => {
             let stem = source.name.trim_end_matches(".exe");
             let mut letters = stem.chars();
@@ -2199,14 +2312,47 @@ fn label(source: &AudioSource) -> String {
     }
 }
 
-fn nav(w: f32) -> Area {
-    Area::new(w / 2.0 - 250.0, 20.0, 500.0, 44.0)
+/// Where the search field starts in the top bar, and where the list of games ends.
+pub const SEARCH: (f32, f32) = (110.0, 510.0);
+
+fn side(h: f32) -> Area {
+    Area::new(20.0, 20.0, 220.0, h - 40.0)
 }
 
-fn side(w: f32, h: f32) -> Area {
-    Area::new(w - 336.0, 84.0, 312.0, h - 108.0)
+pub fn top(w: f32) -> Area {
+    Area::new(256.0, 20.0, w - 276.0, 44.0)
 }
 
-fn dock(w: f32, h: f32) -> Area {
-    Area::new(24.0, h - 132.0, w - 384.0, 108.0)
+/// Everything below the top bar.
+fn body(w: f32, h: f32) -> Area {
+    Area::new(256.0, 80.0, w - 276.0, h - 100.0)
+}
+
+fn left(w: f32, h: f32) -> Area {
+    let a = body(w, h);
+    Area {
+        w: a.w - 306.0,
+        ..a
+    }
+}
+
+fn right(w: f32, h: f32) -> Area {
+    let a = body(w, h);
+    Area::new(a.x + a.w - 290.0, a.y, 290.0, a.h)
+}
+
+fn inner(a: Area) -> Area {
+    Area::new(a.x + 24.0, a.y + 12.0, a.w - 36.0, a.h - 24.0)
+}
+
+/// The strip, video and audio.
+fn recorder_areas(w: f32, h: f32) -> (Area, Area, Area) {
+    let a = body(w, h);
+    let half = (a.w - 16.0) / 2.0;
+    let below = Area::new(a.x, a.y + 124.0, half, a.h - 124.0);
+    let next = Area {
+        x: a.x + half + 16.0,
+        ..below
+    };
+    (Area { h: 108.0, ..a }, below, next)
 }

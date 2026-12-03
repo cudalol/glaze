@@ -315,18 +315,24 @@ pub(crate) fn roots(exe: &str) -> Result<Vec<u32>> {
         .collect())
 }
 
-/// File names of the programs that have a sound session on the default output.
+/// File names of the programs that have a sound session on any output.
 pub fn playing_apps() -> Result<Vec<String>> {
     let mut names = Vec::new();
     // SAFETY: plain enumeration; every index is below the count.
     unsafe {
-        let device = enumerator()?.GetDefaultAudioEndpoint(eRender, eConsole)?;
-        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
-        let sessions = manager.GetSessionEnumerator()?;
+        let devices = enumerator()?.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
         let mut ids = Vec::new();
-        for i in 0..sessions.GetCount()? {
-            let session: IAudioSessionControl2 = sessions.GetSession(i)?.cast()?;
-            ids.push(session.GetProcessId().unwrap_or(0));
+        for d in 0..devices.GetCount()? {
+            let sessions = || -> Result<_> {
+                let manager: IAudioSessionManager2 = devices.Item(d)?.Activate(CLSCTX_ALL, None)?;
+                manager.GetSessionEnumerator()
+            };
+            // A device that just disappeared doesn't hide the others.
+            let Ok(sessions) = sessions() else { continue };
+            for i in 0..sessions.GetCount()? {
+                let session: IAudioSessionControl2 = sessions.GetSession(i)?.cast()?;
+                ids.push(session.GetProcessId().unwrap_or(0));
+            }
         }
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?;
         let mut entry = PROCESSENTRY32W {
