@@ -1,15 +1,3 @@
-// With a custom domain, write your repository here, for example "name/glaze".
-// On name.github.io/glaze/ it is found automatically.
-const REPOSITORY = "";
-
-const owner = location.hostname.match(/^([^.]+)\.github\.io$/)?.[1];
-const folder = location.pathname.split("/")[1];
-const repository = REPOSITORY || (owner && `${owner}/${folder && !folder.includes(".") ? folder : `${owner}.github.io`}`);
-if (repository) {
-  for (const a of document.querySelectorAll("[data-download]")) a.href = `https://github.com/${repository}/releases/latest`;
-  for (const a of document.querySelectorAll("[data-source]")) a.href = `https://github.com/${repository}`;
-}
-
 const look = document.getElementById("look");
 for (const input of document.querySelectorAll("[name=look]")) {
   input.addEventListener("change", () => {
