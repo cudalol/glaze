@@ -9,7 +9,8 @@ works and what is untested.
 - Motion blur with f0e blur configs and Smoothie recipes, TikTok export, trimming
 - Themes Glaze, Light and Dark
 
-Build it with `docs/BUILDING.md`, then run `python make-release.py`. `glaze.exe` opens the window, `glaze-cli.exe
+Build it with `docs/BUILDING.md`, then run `python make-release.py`. It makes `dist/Glaze-Setup.exe`, the installer,
+and a zip. `glaze.exe` opens the window, `glaze-cli.exe
 help` lists the commands. Recordings go to `Videos\Glaze`, settings and the log are in `%APPDATA%\Glaze`.
 The website is in `website/`.
 

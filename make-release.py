@@ -1,4 +1,5 @@
-"""Builds Glaze without the paths of this PC in it, puts everything a user needs into dist/Glaze and zips it."""
+"""Builds Glaze without the paths of this PC in it, puts everything a user needs into
+dist/Glaze, and makes the installer dist/Glaze-Setup.exe and a zip from it."""
 import os, shutil, struct, subprocess
 from pathlib import Path
 
@@ -11,7 +12,7 @@ shutil.rmtree(out, ignore_errors=True)
 home = Path.home()
 places = {home / ".cargo": "cargo", home / ".rustup": "rustup", root: "glaze"}
 flags = " ".join(f"--remap-path-prefix={path}={name}" for path, name in places.items())
-build = ["cargo", "build", "--release", "--offline", "-p", "glaze", "--target-dir", "target/public"]
+build = ["cargo", "build", "--release", "--offline", "-p", "glaze", "-p", "glaze-setup", "--target-dir", "target/public"]
 subprocess.run(build, cwd=root, env={**os.environ, "RUSTFLAGS": flags}, check=True)
 
 exe = bytearray((root / "target/public/release/glaze.exe").read_bytes())
@@ -35,3 +36,6 @@ for name, file in {"liquid-glass-skill.txt": "LICENSE", "liquid-glass-js.txt": "
     else:
         print("MISSING license:", name)
 print(shutil.make_archive(str(root / "dist/Glaze-0.1.0-windows"), "zip", root / "dist", "Glaze"))
+setup = root / "dist/Glaze-Setup.exe"
+subprocess.run([root / "target/public/release/glaze-setup.exe", "--pack", out, setup], check=True)
+print(setup)

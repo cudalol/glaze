@@ -184,6 +184,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "glaze-setup"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "glaze-ui",
+ "windows",
+]
+
+[[package]]
 name = "glaze-ui"
 version = "0.1.0"
 dependencies = [

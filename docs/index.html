@@ -29,18 +29,19 @@
     <h1>Smooth clips, straight from your game</h1>
     <div>
       <p>Glaze records your game, saves the last seconds when something happens, and adds real motion blur. Free, for Windows.</p>
-      <a class="get" href="https://github.com/cudalol/glaze/releases/download/v0.1.0/Glaze-0.1.0-windows.zip">Download for Windows</a>
+      <a class="get" href="https://github.com/cudalol/glaze/releases/download/v0.1.0/Glaze-Setup.exe">Download for Windows</a>
     </div>
   </div>
   <div class="stage">
-    <canvas id="demo" width="640" height="320" role="img" aria-label="A blocky landscape during a fast camera flick. Without blur on the left, with blur on the right."></canvas>
+    <canvas id="demo" width="1280" height="640" role="img" aria-label="A Minecraft sword fight. Without blur on the left, with blur on the right."></canvas>
+    <video id="clip" src="img/clip.mp4" muted loop playsinline preload="auto" hidden></video>
     <input class="split" id="split" type="range" min="0" max="100" value="50" aria-label="Compare without and with blur">
     <div class="line" id="line"></div>
     <span class="pill left">Without blur</span>
     <span class="pill right">With blur</span>
     <button class="pill" id="pause" type="button">Pause</button>
   </div>
-  <p class="under">Drag the line. The right side blends many frames into one, which is also what Glaze does.</p>
+  <p class="under">Drag the line. This is a real 120 FPS recording, interpolated to 480 FPS and blurred to 60 with Glaze.</p>
 </section>
 
 <section class="blue" id="clips">
@@ -98,14 +99,14 @@
 
 <section class="download wrap" id="download">
   <h2>Get Glaze</h2>
-  <a class="get" href="https://github.com/cudalol/glaze/releases/download/v0.1.0/Glaze-0.1.0-windows.zip">Download Glaze 0.1.0</a>
-  <p class="under">Windows, zip, 100 MB. <a href="https://github.com/cudalol/glaze/releases">All versions</a></p>
+  <a class="get" href="https://github.com/cudalol/glaze/releases/download/v0.1.0/Glaze-Setup.exe">Download Glaze 0.1.0</a>
+  <p class="under">Windows installer, 75 MB. <a href="https://github.com/cudalol/glaze/releases">All versions and the zip</a></p>
   <ol>
-    <li><h3>Download the zip</h3><p>Windows 10 (2004 or newer) or Windows 11, 64-bit. About 100 MB, because FFmpeg is inside.</p></li>
-    <li><h3>Unpack it</h3><p>Put the folder wherever you like and keep the files together. There is no installer.</p></li>
-    <li><h3>Open glaze.exe</h3><p>Glaze isn't signed, so Windows may show a warning. The source code is public if you want to check it or build it yourself.</p></li>
+    <li><h3>Open Glaze-Setup.exe</h3><p>Windows 10 (2004 or newer) or Windows 11, 64-bit. Glaze isn't signed, so Windows may show a warning. If you trust it, choose More info, then Run anyway.</p></li>
+    <li><h3>Click Install</h3><p>It takes a few seconds and needs no admin rights. FFmpeg is already inside.</p></li>
+    <li><h3>Open Glaze</h3><p>It's in your Start menu. You can remove it in Windows' settings, like any other app.</p></li>
   </ol>
-  <p class="fine">This is an early version. AMD encoders are untested, and adding frames that were never recorded is slow.</p>
+  <p class="fine">The source code is public, so you can check it or build it yourself. This is an early version. AMD encoders are untested, and adding frames that were never recorded is slow.</p>
 </section>
 </main>
 
