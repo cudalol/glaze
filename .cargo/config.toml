@@ -1,0 +1,4 @@
+# Pinned native build inputs; see docs/BUILDING.md for sources and hashes.
+[env]
+FFMPEG_DIR = { value = "third_party/ffmpeg/ffmpeg-9.1-full_build-shared", relative = true }
+LIBCLANG_PATH = { value = "third_party/libclang/libclang-18.1.1.data/platlib/clang/native", relative = true }

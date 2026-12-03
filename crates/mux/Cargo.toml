@@ -1,0 +1,15 @@
+[package]
+name = "glaze-mux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+glaze-encode.workspace = true
+
+[dev-dependencies]
+glaze-capture.workspace = true

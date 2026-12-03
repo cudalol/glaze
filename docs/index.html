@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glaze: record, clip and blur your gameplay</title>
+<meta name="description" content="A free Windows app that records your game, saves the last seconds as a clip and adds smooth motion blur.">
+<meta name="theme-color" content="#dcebff">
+<meta property="og:title" content="Glaze">
+<meta property="og:description" content="Record, clip and blur your gameplay. Free and open source, for Windows.">
+<meta property="og:type" content="website">
+<link rel="icon" href="favicon.ico">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap bar">
+  <a class="brand" href="#main"><img src="img/logo.png" width="40" height="40" alt="">Glaze</a>
+  <nav aria-label="Page">
+    <a href="#clips">Clips</a>
+    <a href="#blur">Blur</a>
+    <a href="#download">Download</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero wrap">
+  <div class="hero-text">
+    <h1>Smooth clips, straight from your game</h1>
+    <div>
+      <p>Glaze records your game, saves the last seconds when something happens, and adds real motion blur. Free, for Windows.</p>
+      <a class="get" data-download href="#download">Download for Windows</a>
+    </div>
+  </div>
+  <div class="stage">
+    <canvas id="demo" width="640" height="320" role="img" aria-label="A blocky landscape during a fast camera flick. Without blur on the left, with blur on the right."></canvas>
+    <input class="split" id="split" type="range" min="0" max="100" value="50" aria-label="Compare without and with blur">
+    <div class="line" id="line"></div>
+    <span class="pill left">Without blur</span>
+    <span class="pill right">With blur</span>
+    <button class="pill" id="pause" type="button">Pause</button>
+  </div>
+  <p class="under">Drag the line. The right side blends many frames into one, which is also what Glaze does.</p>
+</section>
+
+<section class="blue" id="clips">
+  <div class="wrap clip">
+    <div>
+      <h2>It already recorded that</h2>
+      <p>Turn on the replay buffer and play. The last seconds stay in memory until you press a key.</p>
+      <ul class="keys">
+        <li>Save clip <kbd>Alt+F10</kbd></li>
+        <li>Start or stop recording <kbd>Alt+F9</kbd></li>
+        <li>Replay buffer on or off <kbd>Alt+F8</kbd></li>
+      </ul>
+    </div>
+    <img class="shot" src="img/capture.webp" width="1280" height="800" alt="Capture screen: live preview behind glass panels with source, bitrate and audio, and a Save clip button">
+  </div>
+</section>
+
+<section class="blur wrap" id="blur">
+  <div class="blur-head">
+    <h2>Bring your blur config</h2>
+    <p>Import a config from f0e's blur or a Smoothie recipe and keep going. Change the amount, output FPS and weighting, save it as a preset, and let Glaze blur every new clip by itself if you want.</p>
+  </div>
+  <img class="shot" src="img/blur.webp" width="1280" height="800" loading="lazy" alt="Blur screen with presets, import, amount, output FPS and weighting">
+</section>
+
+<section class="looks wrap">
+  <div class="looks-bar">
+    <h2>Glass, or no glass</h2>
+    <fieldset class="choose" aria-label="Theme">
+      <label><input type="radio" name="look" value="glaze" checked><span>Glaze</span></label>
+      <label><input type="radio" name="look" value="light"><span>Light</span></label>
+      <label><input type="radio" name="look" value="dark"><span>Dark</span></label>
+    </fieldset>
+  </div>
+  <img class="shot" id="look" src="img/glaze.webp" width="1280" height="800" loading="lazy" alt="Appearance settings in the Glaze theme">
+  <p class="looks-note">Set how frosted, tinted and bent the glass is. Or turn off see-through and get solid panels.</p>
+</section>
+
+<section class="more">
+  <div class="wrap more-grid">
+    <div>
+      <h2>Lots of settings, all of them real</h2>
+    </div>
+    <dl>
+      <div><dt>Video</dt><dd>Up to 240 FPS, any size, H.264, HEVC or AV1. Uses NVIDIA, Intel or AMD encoders, or the processor.</dd></div>
+      <div><dt>Audio</dt><dd>Everything you hear, or only the apps you pick. Each gets its own volume, and its own track if you like.</dd></div>
+      <div><dt>Microphone</dt><dd>Choose one and test it. Glaze plays back what it heard.</dd></div>
+      <div><dt>TikTok export</dt><dd>Blur and export in one go, so quality is lost only once.</dd></div>
+      <div><dt>Storage</dt><dd>Set a limit and the oldest clips go to the Recycle Bin. Only files Glaze made.</dd></div>
+      <div><dt>Privacy</dt><dd>No account, no uploads, no tracking. Nothing is injected into your game.</dd></div>
+    </dl>
+  </div>
+  <div class="wrap"><img class="shot" src="img/audio.webp" width="1280" height="800" loading="lazy" alt="Audio settings with a checkbox and volume for each source"></div>
+</section>
+
+<section class="download wrap" id="download">
+  <h2>Get Glaze</h2>
+  <a class="get" data-download href="#download">Download the newest version</a>
+  <ol>
+    <li><h3>Download the zip</h3><p>Windows 10 (2004 or newer) or Windows 11, 64-bit. About 100 MB, because FFmpeg is inside.</p></li>
+    <li><h3>Unpack it</h3><p>Put the folder wherever you like and keep the files together. There is no installer.</p></li>
+    <li><h3>Open glaze.exe</h3><p>Glaze isn't signed, so Windows may show a warning. The source code is public if you want to check it or build it yourself.</p></li>
+  </ol>
+  <p class="fine">This is an early version. AMD encoders are untested, and adding frames that were never recorded is slow.</p>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Glaze is free software under the GPL-3.0-or-later. <a data-source href="#download">Source code</a></p>
+    <p>Built with FFmpeg and ideas from OBS Studio, f0e's blur, upflow and liquid-glass-js. Not affiliated with any of them.</p>
+  </div>
+</footer>
+<script src="script.js"></script>
+</body>
+</html>

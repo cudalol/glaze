@@ -1,0 +1,6 @@
+refs/
+target/
+third_party/
+dist/
+archives/
+.claude/

@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.92"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[workspace.dependencies]
+glaze-audio = { path = "crates/audio" }
+glaze-blur = { path = "crates/blur" }
+glaze-export = { path = "crates/export" }
+glaze-ui = { path = "crates/ui" }
+glaze-capture = { path = "crates/capture" }
+glaze-encode = { path = "crates/encode" }
+glaze-mux = { path = "crates/mux" }
+glaze-replay = { path = "crates/replay" }
+glaze-settings = { path = "crates/settings" }
+anyhow = "1.0.105"
+ffmpeg-sys-next = { version = "=9.1.1", default-features = false, features = ["avcodec", "avformat"] }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"
+windows = "0.101.0"
+windows-core = "0.101.0"
+windows-numerics = "0.101.0"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
