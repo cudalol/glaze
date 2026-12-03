@@ -153,6 +153,8 @@ pub struct App {
     pub smoke: u32,
     pub bend: u32,
     pub live_preview: bool,
+    /// Keeps the window out of captures while it previews a monitor, so it does not film itself.
+    pub hide_in_preview: bool,
     pub preview_fps: u32,
     pub autostart: bool,
     pub start_minimized: bool,
@@ -170,6 +172,7 @@ impl Default for App {
             smoke: 62,
             bend: 100,
             live_preview: true,
+            hide_in_preview: true,
             preview_fps: 15,
             autostart: false,
             start_minimized: false,

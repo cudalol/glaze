@@ -10,6 +10,7 @@ use crate::{
     sources, system, toast,
 };
 use anyhow::{Context, Result};
+use glaze_capture::Source;
 use glaze_settings::{AfterClip, Settings, Theme};
 use glaze_ui::{
     glass::Glass,
@@ -26,8 +27,8 @@ use windows::{
         Graphics::{
             Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
             Gdi::{
-                GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-                ScreenToClient, ValidateRect,
+                GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+                MonitorFromWindow, ScreenToClient, ValidateRect,
             },
         },
         System::{LibraryLoader::GetModuleHandleW, Threading::*},
@@ -61,6 +62,9 @@ struct State {
     /// When changed settings are written; waits for sliders to come to rest.
     save_at: Option<Instant>,
     picture: Option<Theme>,
+    /// The monitor the live preview shows, and whether this window is kept out of captures for it.
+    watching: Option<HMONITOR>,
+    hidden: bool,
     tracking: Option<(u32, Instant)>,
     visible: bool,
     /// The last input; the window draws at full speed for a moment after it.
@@ -75,8 +79,11 @@ thread_local! {
 }
 
 pub fn run(settings: Settings, path: PathBuf, hidden: bool) -> Result<()> {
-    // SAFETY: the class name is a static string.
-    if let Ok(other) = unsafe { FindWindowW(CLASS, PCWSTR::null()) } {
+    // A second instance is only for tests.
+    if std::env::var_os("GLAZE_SECOND").is_none()
+        // SAFETY: the class name is a static string.
+        && let Ok(other) = unsafe { FindWindowW(CLASS, PCWSTR::null()) }
+    {
         // SAFETY: posting to a window of another process is always allowed.
         let _ = unsafe { PostMessageW(Some(other), SHOW, WPARAM(0), LPARAM(0)) };
         return Ok(());
@@ -144,6 +151,8 @@ pub fn run(settings: Settings, path: PathBuf, hidden: bool) -> Result<()> {
             saved: settings,
             save_at: None,
             picture: None,
+            watching: None,
+            hidden: false,
             tracking: None,
             visible: !hidden,
             touched: Instant::now(),
@@ -269,6 +278,7 @@ impl State {
         if !self.visible || minimised {
             // Nothing is drawn and nothing captured while nobody looks.
             self.ui.preview = None;
+            self.hide(false);
             self.ui.stop_meters();
             self.save();
             self.pace(500);
@@ -319,16 +329,45 @@ impl State {
         }
     }
 
+    /// Keeps the window out of every capture, or lets it back in.
+    fn hide(&mut self, on: bool) {
+        if self.hidden != on {
+            let how = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+            // SAFETY: the window belongs to this thread.
+            let done = unsafe { SetWindowDisplayAffinity(self.window, how) };
+            self.hidden = on && done.is_ok();
+        }
+    }
+
     /// The live picture on the Capture screen, the theme's colours everywhere else.
     fn backdrop(&mut self) -> Result<()> {
-        let app = &self.ui.settings.app;
-        let wanted = self.ui.page == Page::Capture && app.live_preview;
-        if !wanted {
+        let app = self.ui.settings.app.clone();
+        // SAFETY: the window belongs to this thread.
+        let here = unsafe { MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST) };
+        let mirror = |state: &Self| state.watching == Some(here) && !state.hidden;
+        if self.ui.page != Page::Capture || !app.live_preview {
             self.ui.preview = None;
-        } else if self.ui.preview.as_ref().is_none_or(Preview::ended)
+            self.watching = None;
+        } else if self.watching.is_some() && self.hidden != app.hide_in_preview {
+            // The setting changed, or the window was minimised.
+            self.hide(app.hide_in_preview);
+        } else if !mirror(self)
+            && self.ui.preview.as_ref().is_none_or(Preview::ended)
             && let Ok(source) = sources::resolve(&self.ui.settings.source)
         {
+            self.watching = match &source {
+                Source::Monitor(m) => Some(m.handle()),
+                Source::Window(_) => None,
+            };
+            self.hide(self.watching.is_some() && app.hide_in_preview);
             self.ui.preview = Some(Preview::start(source, app.preview_fps));
+        }
+        if self.watching.is_none() {
+            self.hide(false);
+        }
+        // Better no preview than one that films itself over and over.
+        if mirror(self) {
+            self.ui.preview = None;
         }
         if let Some(pixels) = self.ui.preview.as_ref().and_then(Preview::take) {
             self.glass
@@ -360,6 +399,7 @@ impl State {
                     || new.sounds != old.sounds;
                 if new.source != old.source || new.app.preview_fps != old.app.preview_fps {
                     self.ui.preview = None;
+                    self.watching = None;
                 }
                 if new.hotkeys != old.hotkeys {
                     match self.engine.hotkeys.rebind(&new.hotkeys) {

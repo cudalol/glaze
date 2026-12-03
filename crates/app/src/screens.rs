@@ -1539,6 +1539,11 @@ impl Ui {
             "Shows your source behind the Capture screen.",
             &mut a.live_preview,
         );
+        r.switch(
+            "Hide Glaze in the preview",
+            "Shows what is behind Glaze. The Capture screen is then missing in recordings and screenshots too.",
+            &mut a.hide_in_preview,
+        );
         r.slide(
             "Preview FPS",
             "Higher looks smoother and costs more.",

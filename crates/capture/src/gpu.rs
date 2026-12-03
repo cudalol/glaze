@@ -30,6 +30,12 @@ pub struct Monitor {
     adapter: IDXGIAdapter1,
 }
 
+impl Monitor {
+    pub fn handle(&self) -> HMONITOR {
+        self.handle
+    }
+}
+
 // SAFETY: HMONITOR is an identifier, not memory this process dereferences, and DXGI adapters are
 // free-threaded COM objects.
 unsafe impl Send for Monitor {}

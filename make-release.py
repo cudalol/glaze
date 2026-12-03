@@ -35,7 +35,7 @@ for name, file in {"liquid-glass-skill.txt": "LICENSE", "liquid-glass-js.txt": "
         shutil.copy(found[0], out / "licenses" / name)
     else:
         print("MISSING license:", name)
-print(shutil.make_archive(str(root / "dist/Glaze-0.1.0-windows"), "zip", root / "dist", "Glaze"))
+print(shutil.make_archive(str(root / "dist/Glaze-0.1.1-windows"), "zip", root / "dist", "Glaze"))
 setup = root / "dist/Glaze-Setup.exe"
 subprocess.run([root / "target/public/release/glaze-setup.exe", "--pack", out, setup], check=True)
 print(setup)
